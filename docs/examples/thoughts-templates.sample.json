@@ -1,0 +1,17 @@
+[
+  {
+    "title": "下一次会合之前",
+    "cards": [
+      {"id":"status","text":"我们最缺什么？谁能核实？","item":"minecraft:book"},
+      {"id":"route","text":"请领航员评估往返余量","todo":true,"item":"minecraft:compass"},
+      {"id":"trade","text":"找到一个愿意交换的伙伴","todo":true},
+      {"id":"decide","text":"记录决定、保留意见与退出条件","todo":true}
+    ],
+    "links": [
+      {"from":"status","to":"route","label":"自行采集"},
+      {"from":"status","to":"trade","label":"协商"},
+      {"from":"trade","to":"decide","label":"双方认可"},
+      {"from":"route","to":"decide","label":"成本可承受"}
+    ]
+  }
+]

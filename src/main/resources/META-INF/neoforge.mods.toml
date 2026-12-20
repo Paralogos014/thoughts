@@ -1,0 +1,14 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="MIT"
+[[mods]]
+modId="thoughts"
+version="${moduleVersion}"
+displayName="思绪 · Thoughts"
+description='''Private mind maps, reminders, recollections, received messages, decision trees and a crafting calculator.'''
+[[dependencies.thoughts]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.247,)"
+ordering="NONE"
+side="BOTH"

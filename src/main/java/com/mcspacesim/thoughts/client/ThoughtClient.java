@@ -45,6 +45,20 @@ public final class ThoughtClient {
     private static String dimension="";
     public static void install(IEventBus bus) {
         bus.addListener((RegisterKeyMappingsEvent e) -> e.register(DISMISS));
+        var optional=net.neoforged.fml.ModList.get().getModContainerById("wenjian");
+        if(optional.isPresent() && optional.get().getModInfo().getVersion().compareTo(
+                new org.apache.maven.artifact.versioning.DefaultArtifactVersion("0.3.0"))>=0)
+            WenjianTitles.install();
+    }
+
+    static void rememberFile(java.util.UUID key,String title) {
+        if(store==null || book==null || profile==null || namespace==null)return;
+        // This callback is delivered on the first rendered frame. Reuse the normal
+        // journal autosave/logout flush, rather than writing a whole notebook during a draw.
+        if(FileMemories.remember(book,key,title)) { changed();refreshReaders(); }
+        else if(book.pages.size()>=Notebook.MAX_PAGES &&
+                book.pages.values().stream().noneMatch(p->p.origin.equals("wenjian:"+key)))
+            tell("思绪已满，未收录新标题。可先遗忘不需要的内容。");
     }
 
     @SubscribeEvent public static void login(ClientPlayerNetworkEvent.LoggingIn event) {
@@ -73,7 +87,11 @@ public final class ThoughtClient {
         profile=null; namespace=null; inbox.clear();
         publication=Briefing.EMPTY; desk=null; pending=null; privateStore=null; privateDirty=false;
     }
-    static void changed() { dirty=store!=null; }
+    static void changed() {
+        dirty=store!=null;
+        // A forgotten timer no longer owns the alarm, even before the next half-second poll.
+        if (alarm!=null && (alarm.dueAt<=0 || book==null || book.pages.get(alarm.id)!=alarm)) alarm=null;
+    }
     static void deskChanged() { privateDirty=true; }
     static void flush() {
         String warning=book!=null && store==null?"原手记已保护，普通手记仅临时可用":"";

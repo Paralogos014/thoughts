@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /** Private client document. Neither ticking a box nor following an edge produces a game event. */
@@ -32,11 +33,76 @@ public final class Notebook {
         return p;
     }
 
-    /** Links are references to stable ids. Deleting a source must not silently invalidate a plan. */
+    /** Legacy callers have no confirmation UI. Never implicitly cascade through their decisions. */
     public void remove(Page page) {
-        for (Page p : pages.values()) for (Cell cell : p.cells.values())
-            require(!cell.ref.equals(page.id), "请先从决策中移除此引用");
-        pages.remove(page.id);
+        Forget action = previewForget(page, null);
+        require(action.references() == 0, "该页被决策引用，请在手记中确认遗忘");
+        forget(action);
+    }
+
+    /** An in-memory confirmation bound to this exact notebook, not a title or a saved id.
+     * No mutation occurs on preview. A replacement book, page or cell invalidates a stale dialog. */
+    public final class Forget {
+        public final Page page;
+        public final Cell cell;
+        private final Map<Page,List<Cell>> references = new LinkedHashMap<>();
+        private final int cells, links;
+        private final long dueAt;
+
+        private Forget(Page page, Cell cell) {
+            require(page != null && pages.get(page.id) == page, "这页已不在当前手记中");
+            require(cell == null ? !page.id.startsWith("@")
+                    : page.cells.get(cell.id) == cell && !cell.id.startsWith("@"), "不能遗忘预设原文或失效的单元格");
+            this.page = page;
+            this.cell = cell;
+            this.dueAt = cell == null ? page.dueAt : 0;
+            this.cells = cell == null ? page.cells.size() : 1;
+            int count = 0;
+            if (cell != null) {
+                count = page.incident(Set.of(cell.id));
+            } else {
+                count = page.edges.size();
+                for (Page other : pages.values()) {
+                    if (other == page || other.kind != Kind.DECISION) continue;
+                    var matches = other.cells.values().stream().filter(c -> page.id.equals(c.ref)).toList();
+                    if (matches.isEmpty()) continue;
+                    require(matches.stream().noneMatch(c -> c.id.startsWith("@")), "不能遗忘预设条件");
+                    references.put(other, matches);
+                    count += other.incident(ids(matches));
+                }
+            }
+            links = count;
+        }
+        private Notebook owner() { return Notebook.this; }
+        public int cells() { return cells; }
+        public int links() { return links; }
+        public int references() { return references.values().stream().mapToInt(List::size).sum(); }
+        public int decisions() { return references.size(); }
+        public boolean reminder() { return dueAt > 0; }
+    }
+
+    public Forget previewForget(Page page, Cell cell) { return new Forget(page, cell); }
+
+    private static Set<String> ids(List<Cell> cells) {
+        var ids = new HashSet<String>();
+        for (Cell c : cells) ids.add(c.id);
+        return ids;
+    }
+
+    public void forget(Forget action) {
+        require(action != null && action.owner() == this, "手记已切换，请重新选择");
+        var now = previewForget(action.page, action.cell);
+        require(now.cells == action.cells && now.links == action.links && now.dueAt == action.dueAt
+                && now.references.equals(action.references), "关联内容已变化，请返回后重新确认");
+        if (action.cell != null) {
+            action.page.remove(action.cell.id);
+            return;
+        }
+        // Only remove the reference cards and their incident edges. Never follow a reference
+        // backwards from a deleted decision to its source, or clear an unrelated checkmark.
+        now.references.forEach((other, matches) -> other.drop(ids(matches)));
+        action.page.dueAt = 0;
+        pages.remove(action.page.id);
     }
 
     public Cell reference(Page decision, Page source, int x, int y) {
@@ -90,8 +156,16 @@ public final class Notebook {
             return cell;
         }
         public void remove(String id) {
-            cells.remove(id);
-            edges.removeIf(e -> e.from.equals(id) || e.to.equals(id));
+            require(!id.startsWith("@"), "不能遗忘预设条件");
+            drop(Set.of(id));
+        }
+        private int incident(Set<String> ids) {
+            return (int)edges.stream().filter(e -> ids.contains(e.from) || ids.contains(e.to)).count();
+        }
+        // A publisher may withdraw a fixed step independently of a reader's own edits.
+        void drop(Set<String> ids) {
+            cells.keySet().removeAll(ids);
+            edges.removeIf(e -> ids.contains(e.from) || ids.contains(e.to));
         }
         public boolean link(String from, String to, String label) {
             require(cells.containsKey(from) && cells.containsKey(to) && !from.equals(to), "请选择两个不同的单元格");

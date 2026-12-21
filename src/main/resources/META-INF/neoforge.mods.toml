@@ -12,3 +12,10 @@ type="required"
 versionRange="[21.1.247,)"
 ordering="NONE"
 side="BOTH"
+
+[[dependencies.thoughts]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1,1.21.2)"
+ordering="NONE"
+side="BOTH"

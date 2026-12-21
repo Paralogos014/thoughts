@@ -14,13 +14,15 @@ import static com.mcspacesim.thoughts.client.Folio.*;
 
 /** Private, session-scoped inserts in the journal. Only the reader's own edits go to the desk. */
 final class BriefingScreen extends FolioScreen {
-    private enum View { PEOPLE, SOURCE, NOTE, EDIT, PLANS, PLAN, NEW }
+    private enum View { PEOPLE, SOURCE, NOTE, EDIT, FORGET_NOTE, PLANS, PLAN, NEW }
     private final ThoughtScreen index;
     private BriefingDesk desk;
     private Briefing source;
     private View view;
     private Briefing.Subject person;
     private Page plan;
+    private BriefingDesk.NoteForget forgetting;
+    private View noteReturn;
     private String draft="",help="";
     private int offset,peoplePage,plansPage,last,bodyTop,perPage;
     private List<FormattedCharSequence> lines=List.of();
@@ -49,7 +51,7 @@ final class BriefingScreen extends FolioScreen {
     private boolean revoked(){
         if(desk==ThoughtClient.desk())return false;
         clearWidgets();setFocused(null);
-        draft="";lines=List.of();person=null;plan=null;
+        draft="";lines=List.of();person=null;plan=null;forgetting=null;
         if(minecraft.screen==this)minecraft.setScreen(index);
         return true;
     }
@@ -59,6 +61,7 @@ final class BriefingScreen extends FolioScreen {
             case PEOPLE,PLANS -> minecraft.setScreen(index);
             case SOURCE,NOTE -> show(View.PEOPLE);
             case EDIT -> show(View.NOTE);
+            case FORGET_NOTE -> {forgetting=null;show(noteReturn);}
             case PLAN,NEW -> show(View.PLANS);
         }
     }
@@ -94,13 +97,14 @@ final class BriefingScreen extends FolioScreen {
     @Override protected void init(){
         if(revoked())return;
         // Returning from the canvas can include deleting the local draft.
-        if(view==View.PLAN&&desk.book().pages.get(plan.id)!=plan){view=View.PLANS;offset=plansPage;}
+        if(view==View.PLAN&&desk.book().pages.get(plan.id)!=plan){view=View.PLANS;offset=plansPage;plan=null;}
         help="";last=0;lines=List.of();
         switch(view){
             case PEOPLE -> directory(false);
             case PLANS -> directory(true);
             case SOURCE,NOTE -> subject();
             case EDIT -> annotate();
+            case FORGET_NOTE -> confirmForgetNote();
             case PLAN -> detail();
             case NEW -> create();
         }
@@ -171,10 +175,12 @@ final class BriefingScreen extends FolioScreen {
     private void subject(){
         boolean note=view==View.NOTE;
         layout(note?NOTE:MEMORY,person.title());
-        int half=(panel-76)/2;
+        boolean hasNote=note&&!desk.note(person.id()).isBlank();
+        int half=(panel-76-(hasNote?69:0))/2;
         tab(MEMORY,"原文",left,half,!note,()->show(View.SOURCE));
         tab(NOTE,"我的批注",left+half+4,half,note,()->show(View.NOTE));
         main("写批注",right-64,top,64,()->{draft=desk.note(person.id());show(View.EDIT);});
+        if(hasNote)btn("遗忘批注",right-133,top,64,this::askForgetNote);
         String text=note?desk.note(person.id()):person.text();
         read(person.title()+"\n\n"+(text.isBlank()?"还没有写下批注。":text));
         help=note?"批注仅保存在本机":"原文只读";
@@ -191,9 +197,28 @@ final class BriefingScreen extends FolioScreen {
         editor.setCharacterLimit(1024);editor.setValue(draft);
         editor.setValueListener(text->draft=text);setInitialFocus(editor);
         main("保存批注",right-70,bottom(),70,()->{
+            if(draft.isBlank()&&!desk.note(person.id()).isBlank()){askForgetNote();return;}
             desk.note(person.id(),draft);ThoughtClient.deskChanged();show(View.NOTE);
         });
         help="只保存自己的文字";
+    }
+    private void askForgetNote(){
+        if(revoked())return;
+        forgetting=desk.previewForgetNote(person.id());
+        noteReturn=view;
+        show(View.FORGET_NOTE);
+    }
+    private void confirmForgetNote(){
+        layout(NOTE,"遗忘批注");
+        var request=forgetting;
+        read("「"+person.title()+"」\n\n只遗忘你写下的批注，原文保留。\n遗忘后无法在手记中撤销。");
+        main("取消",left,bottom(),60,this::onClose);
+        key(NOTE,"确认遗忘",left+67,bottom(),75,18,Style.DANGER,false,()->{
+            if(revoked()||view!=View.FORGET_NOTE||request!=forgetting)return;
+            desk.forgetNote(request);
+            ThoughtClient.deskChanged();ThoughtClient.flush();
+            forgetting=null;draft="";show(View.NOTE);
+        });
     }
     private void create(){
         layout(DECISION,"新草稿");
@@ -223,6 +248,9 @@ final class BriefingScreen extends FolioScreen {
         }
         if(ordinal==0)text.append("\n\n打开决策树，添加单元格和连线。");
         read(text.toString());
+        if(!desk.fixed(plan))btn("遗忘草稿",right-(last>0?166:66),bottom(),66,()->{
+            if(!revoked())minecraft.setScreen(ThoughtScreen.forgetDraft(this,desk,plan));
+        });
         help=desk.fixed(plan)?"预设文字只读 · 可勾选、连线或添加单元格":"个人草稿 · 可在树中编辑";
     }
     private void choice(boolean primary,int x,int w){
@@ -254,6 +282,9 @@ final class BriefingScreen extends FolioScreen {
         super.render(g,mx,my,dt);
         String warning=ThoughtClient.error.isEmpty()?tip:ThoughtClient.error;
         int free=panel-(last>0?100:view==View.EDIT?76:0);
-        hint(g,warning.isEmpty()?help:warning,free,warning.isEmpty()?FADED:RED,mx,my);
+        if(view==View.PLAN&&!desk.fixed(plan))free-=70;
+        if(view==View.FORGET_NOTE)free=0;
+        if(free>0)hint(g,warning.isEmpty()?help:warning,free,warning.isEmpty()?FADED:RED,mx,my);
+        else if(!warning.isEmpty())g.drawString(font,fit(warning,panel-4),left,top,RED,false);
     }
 }

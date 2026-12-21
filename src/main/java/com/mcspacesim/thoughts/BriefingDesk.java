@@ -61,7 +61,7 @@ public final class BriefingDesk {
                 // Changed or removed server content must never reappear from a stale disk entry.
                 var allowed=plan.steps().stream().map(s->"@"+s.id()).toList();
                 for (String id:java.util.List.copyOf(p.cells.keySet()))
-                    if (id.startsWith("@") && !allowed.contains(id)) p.remove(id);
+                    if (id.startsWith("@") && !allowed.contains(id)) p.drop(java.util.Set.of(id));
             }
             view.pages.put(p.id,p);
         }
@@ -83,6 +83,28 @@ public final class BriefingDesk {
     public void note(String id,String text) {
         require(hasSubject(id) && text.length()<=1024,"资料已撤回或批注过长");
         if (text.isBlank()) state.notes.remove(id); else state.notes.put(id,text);
+    }
+    /** Stays in the UI only. A new publication must never inherit a previous confirmation. */
+    public static final class NoteForget {
+        private final BriefingDesk owner;
+        private final String id, text;
+        private NoteForget(BriefingDesk owner, String id) {
+            this.owner=owner; this.id=id; text=owner.note(id);
+        }
+    }
+    public NoteForget previewForgetNote(String id) {
+        require(!note(id).isBlank(), "没有可遗忘的批注");
+        return new NoteForget(this, id);
+    }
+    public void forgetNote(NoteForget request) {
+        require(request != null && request.owner==this && request.text.equals(note(request.id)), "批注已更新，请重新选择");
+        state.notes.remove(request.id);
+    }
+    public void forget(Notebook.Forget action) {
+        view.forget(action);
+        if (action.cell != null) return;
+        if (action.page.id.equals(state.primary)) state.primary = "";
+        if (action.page.id.equals(state.secondary)) state.secondary = "";
     }
     public Page selected(boolean primary) {
         return view.pages.get(primary?state.primary:state.secondary);

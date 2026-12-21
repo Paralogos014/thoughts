@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'com.mcspacesim'
-version = '0.3.0'
+version = '0.5.0'
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 
@@ -17,11 +17,19 @@ neoForge {
 
 def moduleVersion = project.version.toString()
 tasks.named('processResources') {
+    filteringCharset = 'UTF-8'
     inputs.property 'moduleVersion', moduleVersion
     filesMatching('META-INF/neoforge.mods.toml') { expand moduleVersion: moduleVersion }
 }
 
 repositories { mavenCentral() }
+// Only the title callback is needed at compile time. The optional mod provides
+// it at runtime. Keep it out of the main output to avoid a split package.
+sourceSets {
+    wenjianApi { compileClasspath += configurations.compileClasspath }
+    main { compileClasspath += sourceSets.wenjianApi.output }
+    test { runtimeClasspath += sourceSets.wenjianApi.output }
+}
 dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -39,3 +47,15 @@ tasks.named('test') {
 tasks.withType(Jar).configureEach {
     from(rootProject.file('LICENSE')) { into 'META-INF' }
 }
+
+tasks.register('checkOptionalApi') {
+    dependsOn 'jar'
+    def packageFile = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    inputs.file(packageFile)
+    doLast {
+        if (!zipTree(packageFile.get()).matching { include 'wenjian/**' }.isEmpty()) {
+            throw new GradleException('The optional Wenjian API must not ship in Thoughts')
+        }
+    }
+}
+tasks.named('check') { dependsOn 'checkOptionalApi' }

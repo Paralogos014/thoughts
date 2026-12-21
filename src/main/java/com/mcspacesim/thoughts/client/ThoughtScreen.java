@@ -2,6 +2,7 @@ package com.mcspacesim.thoughts.client;
 
 import com.mcspacesim.thoughts.BriefingDesk;
 import com.mcspacesim.thoughts.Notebook;
+import com.mcspacesim.thoughts.FileMemories;
 import com.mcspacesim.thoughts.Notebook.*;
 import com.mcspacesim.thoughts.Thoughts;
 import static com.mcspacesim.thoughts.client.Folio.*;
@@ -24,6 +25,7 @@ final class ThoughtScreen extends FolioScreen {
     private Notebook book;
     private BriefingDesk privateDesk;
     private boolean centerOnOpen;
+    private boolean fromPlanDetails;
     private boolean decisions;
     private View view=View.INDEX, returnView=View.INDEX;
     private Page page, previous;
@@ -41,6 +43,9 @@ final class ThoughtScreen extends FolioScreen {
     private int TOP;
     private final List<Folio> rowThemes=new ArrayList<>();
     private final List<String> suffixes=new ArrayList<>();
+    private final Map<Integer,Page> forgetRows=new HashMap<>();
+    private Notebook.Forget forgetting;
+    private int forgetOffset;
     private final List<Runnable> ink=new ArrayList<>();
     private GuiGraphics canvas;
     private List<Runnable> actions;
@@ -66,6 +71,14 @@ final class ThoughtScreen extends FolioScreen {
         screen.centerOnOpen=true;
         return screen;
     }
+    static ThoughtScreen forgetDraft(BriefingScreen parent,BriefingDesk desk,Page page){
+        var screen=plan(parent,desk,page);
+        screen.forgetting=desk.book().previewForget(page,null);
+        screen.fromPlanDetails=true;
+        screen.centerOnOpen=false;
+        screen.view=View.REMOVE;
+        return screen;
+    }
     private void changed(){
         if(privateDesk==null)ThoughtClient.changed();
         else ThoughtClient.deskChanged();
@@ -85,7 +98,13 @@ final class ThoughtScreen extends FolioScreen {
                 if(letterId.isEmpty())go(returnView);
                 else closeLetter();
             }
-            case REMOVE -> go(returnView);
+            case REMOVE -> {
+                if(fromPlanDetails)minecraft.setScreen(parent);
+                else {
+                    forgetting=null;
+                    view=returnView;offset=forgetOffset;tip="";refresh();
+                }
+            }
             case TEMPLATES,MAIL -> go(View.INDEX);
             case NAME -> go(creating?View.INDEX:View.MAP);
             default -> go(View.MAP);
@@ -97,7 +116,8 @@ final class ThoughtScreen extends FolioScreen {
         }else if(view==View.INDEX || view==View.READ && !letterId.isEmpty())refresh();
     }
     private boolean revoked(){
-        if(privateDesk==null||privateDesk==desk())return false;
+        if(privateDesk==null)return book==null||book!=ThoughtClient.book;
+        if(privateDesk==desk())return false;
         clearWidgets();setFocused(null);
         if(minecraft.screen==this)minecraft.setScreen(((BriefingScreen)parent).index());
         return true;
@@ -154,10 +174,14 @@ final class ThoughtScreen extends FolioScreen {
         pagination(rows.size(),size);
         for(int i=offset*size;i<Math.min(rows.size(),(offset+1)*size);i++){
             String suffix=suffixes.get(i);
-            var button=key(rowThemes.get(i),rows.get(i),x,y+22*(i%size),w,21,Style.ENTRY,true,actions.get(i));
-            if(w>180||font.width(suffix)<42)button.suffix(suffix);
-            if(font.width(rows.get(i))+font.width(suffix)>w-48)
+            Page local=forgetRows.get(i);
+            int line=y+22*(i%size), width=local==null?w:w-40;
+            var button=key(rowThemes.get(i),rows.get(i),x,line,width,21,Style.ENTRY,true,actions.get(i));
+            if(width-font.width(suffix)>=110)button.suffix(suffix);
+            if(font.width(rows.get(i))+font.width(suffix)>width-48 || width-font.width(suffix)<110)
                 button.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(rows.get(i)+" "+suffix)));
+            if(local!=null)btn("遗忘",x+width+3,line+1,37,()->askForget(local,null))
+                    .setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("遗忘「"+local.title+"」")));
         }
         if(rows.isEmpty())empty(x,y,w,view==View.INDEX?"从左侧开始新的一页":"这里还没有记录");
     }
@@ -175,6 +199,7 @@ final class ThoughtScreen extends FolioScreen {
             case TEMPLATES -> DECISION;
             case MAIL -> LISTEN;
             case NAME -> of(kind);
+            case REMOVE -> of(forgetting.page.kind);
             default -> of(page.kind);
         };
     }
@@ -194,7 +219,7 @@ final class ThoughtScreen extends FolioScreen {
     @Override protected void init(){
         if(revoked())return;
         ink.clear(); rows=new ArrayList<>(); actions=new ArrayList<>(); input=null;
-        rowThemes.clear();suffixes.clear();
+        rowThemes.clear();suffixes.clear();forgetRows.clear();
         // A letter may have been withdrawn while another screen covered the reader.
         var mail=currentLetter();
         if(view==View.READ&&!letterId.isEmpty()&&mail==null){
@@ -211,11 +236,11 @@ final class ThoughtScreen extends FolioScreen {
             case MAIL -> "聆听预设";
             case TEMPLATES -> "使用可编辑的决策模板";
             case RECALL -> "回忆 · 按文字或时间检索";
-            case REMOVE -> "确认删除";
+            case REMOVE -> forgetting.cell==null?"遗忘整页":"遗忘单元格";
             case READ -> mail==null?"阅读":mail.title();
         };
         layout(activeTheme(),heading);TOP=top+23;
-        if(privateDesk==null&&mail==null)
+        if(privateDesk==null&&mail==null&&view!=View.REMOVE)
             key(CALC,"计算器",right-57,by+13,57,18,Style.RIBBON,true,this::calculator);
         if(centerOnOpen){centerBoard();centerOnOpen=false;}
         switch(view){
@@ -264,22 +289,57 @@ final class ThoughtScreen extends FolioScreen {
                     int n=i;ink.add(()->canvas.drawString(font,lines.get(n),left+4,top+3+(n%size)*14,INK,false));
                 }
             }
-            case REMOVE -> {
-                label("删除后将同时移除相关连线，无法撤销。",left,top+12,RED);
-                label(chosen==null?page.title:chosen.text,left,top+32,INK);
-                key(theme,"确认删除",left,top+58,86,18,Style.DANGER,false,()->{
-                    if(chosen==null){
-                        if(privateDesk!=null){
-                            if(privateDesk.selected(true)==page)privateDesk.choose(true,null);
-                            if(privateDesk.selected(false)==page)privateDesk.choose(false,null);
-                        }
-                        book.remove(page);changed();
-                        if(privateDesk==null)go(View.INDEX);else minecraft.setScreen(parent);
-                    }
-                    else {page.remove(chosen.id);chosen=null;changed();go(View.MAP);}
-                });
-            }
+            case REMOVE -> confirmForget();
         }
+    }
+
+    private void askForget(Page p,Cell cell){
+        if(revoked())return;
+        forgetting=book.previewForget(p,cell);
+        returnView=view;forgetOffset=offset;go(View.REMOVE);
+    }
+    private void confirmForget(){
+        var request=forgetting;
+        Page source=request.page;
+        Cell cell=request.cell;
+        int x=left+4;
+        String name=cell==null?source.title:cell.text.isBlank()?cell.item:cell.text.replace('\n',' ');
+        label("「"+name+"」",x,top+7,theme.ink);
+        label("将移除 "+request.cells()+" 个单元格，共 "+request.links()+" 条相关连线。",x,top+26,INK);
+        if(request.references()>0){
+            label("另有 "+request.decisions()+" 棵决策树中的 "+request.references()+" 张引用卡",x,top+42,RED);
+            label("会连同卡上的批注一起移除。",x,top+56,RED);
+        }else if(cell!=null&&!cell.ref.isEmpty()){
+            label("只移除这张引用卡，原任务保留。",x,top+42,INK);
+        }else if(cell==null&&source.kind==Kind.DECISION){
+            label("引用的原任务和其他决策树均保留。",x,top+42,INK);
+        }else if(cell==null&&source.kind==Kind.MEMORY){
+            label("原始回忆日志保留。",x,top+42,INK);
+        }else if(cell==null&&!source.origin.isEmpty()){
+            label("只遗忘本机副本，原始资料保留。",x,top+42,INK);
+        }
+        if(request.reminder())label("本页的定时提醒也会取消。",x,top+73,RED);
+        if(cell==null&&privateDesk!=null&&(privateDesk.selected(true)==source||privateDesk.selected(false)==source))
+            label("同时清空这份草稿的目标选择。",x,top+73,RED);
+        label("遗忘后无法在手记中撤销。",x,top+89,RED);
+        // A second click at the original settings button must never confirm deletion.
+        int confirmY=returnView==View.NAME?bottom()-21:top+108;
+        main("取消",x,confirmY,65,this::onClose);
+        key(theme,"确认遗忘",x+76,confirmY,86,18,Style.DANGER,false,()->{
+            if(revoked()||view!=View.REMOVE||request!=forgetting)return;
+            if(privateDesk==null)book.forget(request);
+            else privateDesk.forget(request);
+            changed();flush();
+            forgetting=null;chosen=target=dragging=null;reader=draft=icon="";
+            if(cell!=null)go(View.MAP);
+            else if(privateDesk!=null)minecraft.setScreen(parent);
+            else if(previous!=null){Page tree=previous;previous=null;open(tree);}
+            else{
+                page=null;view=View.INDEX;
+                offset=returnView==View.INDEX?forgetOffset:indexOffset;
+                tip="";refresh();
+            }
+        }).setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("遗忘「"+Notebook.cut(name,128)+"」")));
     }
 
     private void home(){
@@ -322,7 +382,8 @@ final class ThoughtScreen extends FolioScreen {
             });
         }
         for(Page p:book.pages.values())if(decisions==(p.kind==Kind.DECISION)){
-            String extra=p.dueAt==0?p.count():time(p.dueAt);
+            String extra=FileMemories.isFile(p)?"文件 / 已读":p.dueAt==0?p.count():time(p.dueAt);
+            forgetRows.put(rows.size(),p);
             row(of(p.kind),p.title,extra.isEmpty()?p.cells.size()+" 格":extra,
                 ()->{previous=null;indexOffset=offset;open(p);});
         }
@@ -363,7 +424,7 @@ final class ThoughtScreen extends FolioScreen {
             changed();flush();
             if(creating)open(page);else go(View.MAP);
         });
-        if(!creating && previous==null)btn("删除任务",x+70,top+113,70,()->{chosen=null;returnView=View.MAP;go(View.REMOVE);});
+        if(!creating)btn("遗忘本页",x+70,top+113,70,()->askForget(page,null));
     }
 
     private void toolbar(){
@@ -385,15 +446,16 @@ final class ThoughtScreen extends FolioScreen {
         });
         if(privateDesk!=null)btn("方案页",right-54,top,54,()->minecraft.setScreen(parent));
         else if(page.kind==Kind.DECISION)btn("引用任务",right-54,top,54,()->go(View.REFERENCES));
-        if(page.kind==Kind.MEMORY)btn("检索日志",right-54,top,54,()->{query="";go(View.RECALL);});
-        if(page.cells.isEmpty())empty(left,TOP,panel,theme.hint);
+        if(FileMemories.isFile(page))btn("添加笔记",right-54,top,54,()->{chosen=null;edit();});
+        else if(page.kind==Kind.MEMORY)btn("检索日志",right-54,top,54,()->{query="";go(View.RECALL);});
+        if(page.cells.isEmpty())empty(left,TOP,panel,FileMemories.isFile(page)?"已读文件只留下标题。添加笔记，写下自己的想法。":theme.hint);
         if(chosen!=null){
-            btn("删除",right-42,bottom(),42,()->{returnView=View.MAP;go(View.REMOVE);}).active=editable;
-            btn(chosen.ref.isEmpty()?"全文":"打开原页",right-106,bottom(),60,()->{
+            if(editable)btn("遗忘此格",right-59,bottom(),59,()->askForget(page,chosen));
+            btn(chosen.ref.isEmpty()?"全文":"打开原页",right-(editable?123:60),bottom(),60,()->{
                 if(chosen.ref.isEmpty())read(chosen.text+(chosen.item.isEmpty()?"":"\n"+chosen.item));
                 else {previous=page;open(book.pages.get(chosen.ref));}
             });
-        }
+        }else if(!preset)btn("遗忘本页",right-64,bottom(),64,()->askForget(page,null));
     }
     private void place(){
         int x=(int)((panel/2.0-panX)/zoom-W/2.0);
@@ -495,7 +557,7 @@ final class ThoughtScreen extends FolioScreen {
         super.render(g,mx,my,dt);
         canvas=g;for(var render:ink)render.run();canvas=null;
         if(!error.isBlank())status=error;
-        int free=panel-(view==View.MAP?(chosen!=null?110:0):100);
+        int free=panel-(view==View.MAP?(chosen!=null?127:68):100);
         if(view==View.INDEX){
             int start=left+Math.min(116,panel/3)+10;
             if(!status.isEmpty()){

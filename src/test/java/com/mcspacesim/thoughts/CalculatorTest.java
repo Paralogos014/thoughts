@@ -4,6 +4,40 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CalculatorTest {
+    @Test void fixedUnitsAcceptSuffixesAndSeparateWholeBoxesStacksAndLooseItems() {
+        assertEquals("1859", Calculator.evaluate("1cb + 2组 + 3"));
+        assertEquals("2592", Calculator.evaluate("（１＋０.５）ＣＢ"));
+        assertEquals("27", Calculator.evaluate("1cb / 1组"));
+        for (int n : new int[]{0, 1, 63, 64, 65, 1727, 1728, 1729, 1793, 3456}) {
+            var q = Calculator.arithmetic(Integer.toString(n)).quantities().getFirst();
+            assertEquals(n/1728 + "cb＋" + (n%1728)/64 + "组＋" + n%64 + "件", q.packed());
+            assertEquals(q.items(), Calculator.evaluate(q.packed().replace("件", "")));
+        }
+        var full = Calculator.arithmetic("1728").quantities().getFirst();
+        assertEquals("27组", full.stacks());
+        assertEquals("1cb", full.boxes());
+        assertEquals("约0.037037cb", Calculator.arithmetic("64").quantities().getFirst().boxes());
+        assertEquals("", Calculator.arithmetic("-65").quantities().getFirst().packed());
+        assertEquals("", Calculator.arithmetic("1/3").quantities().getFirst().packed());
+        assertThrows(IllegalArgumentException.class, () -> Calculator.evaluate("2cb组"));
+    }
+
+    @Test void unitsApplyOnlyToItemsAndIgnoreCustomStackLimit() {
+        var craft = Calculator.craft("1cb", "4", "2", "1组");
+        assertEquals("432", craft.value());
+        assertEquals("1cb", craft.quantities().getFirst().boxes());
+        assertEquals("0.5cb", craft.quantities().get(1).boxes());
+        assertEquals("12.5组", craft.quantities().get(2).stacks());
+        var collect = Calculator.collect("1组", "0", "16");
+        assertEquals("4组＋0件", collect.detail());
+        assertEquals("1组", collect.quantities().getFirst().stacks());
+        var production = Calculator.production("1组", "20", "3", "3");
+        assertEquals("1cb", production.quantities().getFirst().boxes());
+        assertEquals("9组", production.quantities().getLast().stacks());
+        assertEquals("＜0.000001cb", Calculator.arithmetic("1/100000").quantities().getFirst().boxes());
+        assertEquals("9".repeat(256), Calculator.arithmetic("9".repeat(256)).value());
+    }
+
     @Test void arithmeticAndFunctions() {
         assertEquals("130", Calculator.evaluate("２×６４＋（８÷４）"));
         assertEquals("-5", Calculator.evaluate("-(2 + 3)"));

@@ -134,6 +134,26 @@ class ForgetTest {
         return new NotebookStore(game,reader,"server:a\npublication:"+scope);
     }
 
+    @Test void batchForgetNeverClearsPrivatePlanSelectionOrPartiallyErasesMixedSelections() throws Exception {
+        var store=privateStore("one");
+        var desk=BriefingDesk.open(briefing("one"),store);
+        var book=desk.book();
+        var plan=book.pages.get("@p");
+        desk.choose(true,plan);
+        var a=plan.add("检查","",true,0,0);
+        var b=plan.add("完成","",true,170,0);
+        plan.link("@first",a.id,"开始");
+        plan.link(a.id,b.id,"结束");
+        assertThrows(IllegalArgumentException.class,()->book.previewForgetSelection(plan,plan.cells.values()));
+        assertEquals(3,plan.cells.size());
+        desk.forget(book.previewForgetSelection(plan,List.of(a,b)));
+        assertSame(plan,desk.selected(true));
+        assertTrue(plan.edges.isEmpty());
+        desk.save(store);
+        var reopened=BriefingDesk.open(briefing("one"),store);
+        assertEquals(List.of("@first"),List.copyOf(reopened.selected(true).cells.keySet()));
+    }
+
     @Test void privateDraftAndPersonalNoteAreScopedAndNeverRemovePrewrittenSteps() throws Exception {
         var current=privateStore("one");
         var desk=BriefingDesk.open(briefing("one"),current);

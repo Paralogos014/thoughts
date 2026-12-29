@@ -102,7 +102,7 @@ public final class BriefingDesk {
     }
     public void forget(Notebook.Forget action) {
         view.forget(action);
-        if (action.cell != null) return;
+        if (!action.wholePage()) return;
         if (action.page.id.equals(state.primary)) state.primary = "";
         if (action.page.id.equals(state.secondary)) state.secondary = "";
     }

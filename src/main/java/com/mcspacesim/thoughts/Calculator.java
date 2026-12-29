@@ -11,9 +11,41 @@ import java.util.List;
 public final class Calculator {
     private static final MathContext REPEATING = new MathContext(34, RoundingMode.HALF_UP);
     private static final Fraction SIXTY = Fraction.of(BigDecimal.valueOf(60));
+    private static final int STACK = 64, BOX = STACK * 27;
     private Calculator() {}
 
-    public record Result(String main, String detail, String value) {}
+    public record Result(String main, String detail, String value, List<Quantity> quantities) {}
+    public record Quantity(String label, String items, String stacks, String boxes, String packed) {
+        public String summary() { return stacks + "  ·  " + boxes; }
+        public String line() {
+            return label + " " + items + "件  " + summary() + (packed.isEmpty() ? "" : "  (" + packed + ")");
+        }
+    }
+
+    // Convert the original fraction before rounding, including theoretical rates. A display
+    // conversion must not exceed the parser's limits or change the value copied back into it.
+    private static String scaled(Fraction value, int size, String unit) {
+        BigDecimal n = new BigDecimal(value.numerator);
+        BigDecimal d = new BigDecimal(value.denominator.multiply(BigInteger.valueOf(size)));
+        BigDecimal q = n.divide(d, 6, RoundingMode.HALF_UP).stripTrailingZeros();
+        if (q.signum() == 0 && n.signum() != 0) return (n.signum() < 0 ? "＞-0.000001" : "＜0.000001") + unit;
+        return (q.multiply(d).compareTo(n) == 0 ? "" : "约") + q.toPlainString() + unit;
+    }
+    private static Quantity quantity(String label, Fraction value) {
+        String packed = "";
+        if (value.signum() >= 0 && value.denominator.equals(BigInteger.ONE)) {
+            var split = value.numerator.divideAndRemainder(BigInteger.valueOf(BOX));
+            int rest = split[1].intValueExact();
+            packed = split[0] + "cb＋" + rest / STACK + "组＋" + rest % STACK + "件";
+        }
+        return new Quantity(label, plain(value), scaled(value, STACK, "组"), scaled(value, BOX, "cb"), packed);
+    }
+
+    public static Result arithmetic(String expression) {
+        Fraction amount = parse(expression);
+        String value = plain(amount);
+        return new Result("= " + value, "", value, List.of(quantity("结果", amount)));
+    }
 
     public static String evaluate(String expression) { return plain(parse(expression)); }
 
@@ -24,7 +56,8 @@ public final class Calculator {
         Fraction total = batches.multiply(output), needed = batches.multiply(material);
         Fraction deficit = needed.subtract(owned).max(Fraction.ZERO);
         return new Result("制作" + plain(batches) + "批，产出" + plain(total),
-                "需料" + plain(needed) + "，缺" + plain(deficit), plain(batches));
+                "需料" + plain(needed) + "，缺" + plain(deficit), plain(batches),
+                List.of(quantity("产出", total), quantity("需料", needed), quantity("缺料", deficit)));
     }
 
     public static Result collect(String desired, String have, String stackSize) {
@@ -32,7 +65,7 @@ public final class Calculator {
         Fraction missing = target.subtract(owned).max(Fraction.ZERO);
         Fraction full = missing.divideToIntegralValue(stack), remainder = missing.remainder(stack);
         return new Result("还缺" + plain(missing) + "件",
-                plain(full) + "组＋" + plain(remainder) + "件", plain(missing));
+                plain(full) + "组＋" + plain(remainder) + "件", plain(missing), List.of(quantity("还缺", missing)));
     }
 
     public static Result production(String perCycle, String seconds, String machines, String minutes) {
@@ -43,7 +76,8 @@ public final class Calculator {
         Fraction total = cycles.multiply(count).multiply(output);
         Fraction rate = output.multiply(count).multiply(SIXTY).divide(duration);
         return new Result("共可产出" + plain(total),
-                "每机" + plain(cycles) + "轮，每分" + displayRate(rate), plain(total));
+                "每机" + plain(cycles) + "轮，每分" + displayRate(rate), plain(total),
+                List.of(quantity("总产量", total), quantity("每分钟", rate)));
     }
 
     private static Fraction nonnegative(String input) {
@@ -147,16 +181,25 @@ public final class Calculator {
             }
         }
         Fraction term() {
-            Fraction value = atom();
+            Fraction value = measured();
             while (true) {
-                if (take('*')) value = value.multiply(atom());
-                else if (take('/')) value = value.divide(atom());
+                if (take('*')) value = value.multiply(measured());
+                else if (take('/')) value = value.divide(measured());
                 else if (take('%')) {
-                    Fraction divisor = atom();
+                    Fraction divisor = measured();
                     if (divisor.signum() == 0) throw error("不能除以零");
                     value = value.remainder(divisor);
                 } else return value;
             }
+        }
+        Fraction measured() {
+            Fraction value = atom();
+            if (take('组')) return value.multiply(Fraction.of(BigDecimal.valueOf(STACK)));
+            if (input.regionMatches(true, position, "cb", 0, 2)) {
+                position += 2;
+                return value.multiply(Fraction.of(BigDecimal.valueOf(BOX)));
+            }
+            return value;
         }
         Fraction atom() {
             if (++depth > 48) throw error("算式嵌套过深");

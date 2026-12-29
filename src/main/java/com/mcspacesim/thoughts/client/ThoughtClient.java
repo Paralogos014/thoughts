@@ -56,7 +56,7 @@ public final class ThoughtClient {
         // This callback is delivered on the first rendered frame. Reuse the normal
         // journal autosave/logout flush, rather than writing a whole notebook during a draw.
         if(FileMemories.remember(book,key,title)) { changed();refreshReaders(); }
-        else if(book.pages.size()>=Notebook.MAX_PAGES &&
+        else if(!book.hasOrdinarySpace() &&
                 book.pages.values().stream().noneMatch(p->p.origin.equals("wenjian:"+key)))
             tell("思绪已满，未收录新标题。可先遗忘不需要的内容。");
     }
@@ -180,6 +180,7 @@ public final class ThoughtClient {
 
     @SubscribeEvent public static void inventory(ScreenEvent.Init.Post e) {
         var screen=e.getScreen();
+        VanillaBooks.attach(e);
         boolean creative=screen instanceof CreativeModeInventoryScreen;
         if(!creative && !(screen instanceof InventoryScreen)) return;
         var inventory=(net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?>)screen;
@@ -207,7 +208,7 @@ public final class ThoughtClient {
     }
 
     static void saveCalculation(String text){
-        var page=book.pages.values().stream().filter(p->p.kind==Notebook.Kind.NOTE && p.title.equals("计算手记")
+        var page=book.pages.values().stream().filter(p->p.kind==Notebook.Kind.NOTE && p.fallacy==null && p.title.equals("计算手记")
             && p.cells.size()<Notebook.MAX_CELLS).findFirst().orElseGet(()->book.create(Notebook.Kind.NOTE,"计算手记"));
         int slot=0;
         // Existing cards may have been moved manually. Keep them in place and choose an unused patch.

@@ -2,6 +2,7 @@ package com.mcspacesim.thoughts;
 
 import java.util.ArrayList;
 import java.util.ArrayDeque;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,19 +19,71 @@ public final class Notebook {
         public final String label;
         Kind(String label) { this.label = label; }
     }
-    public static final int MAX_PAGES = 128, MAX_CELLS = 128, MAX_EDGES = 384;
+    public enum Stage {
+        OPEN("待解"), TESTING("验证中"), EXPLAINED("已解释");
+        public final String label;
+        Stage(String label) { this.label = label; }
+    }
+    /** Optional metadata on a local note. Cards stay editable with the standard canvas tools. */
+    public record Fallacy(String topic, Stage stage) {
+        public Fallacy {
+            require(topic != null && topic.length() <= 24 && stage != null, "谬误属性或状态异常");
+            topic = topic.strip();
+        }
+        public static String entry(String type, String when, String text) {
+            require(when.length() <= 24, "时期最多 24 字符");
+            require(!text.isBlank(), "请写下本次记录");
+            String value = type + (when.isBlank() ? "" : "（" + when.strip() + "）") + " · " + text.strip();
+            require(value.length() <= 1024, "含时期和类型的记录最多 1024 字符");
+            return value;
+        }
+    }
+    public static final int MAX_PAGES = 128, MAX_FALLACIES = 256, MAX_CELLS = 128, MAX_EDGES = 384;
     public int version = 1;
     public final Map<String,Page> pages = new LinkedHashMap<>();
     public final List<String> journal = new ArrayList<>();
     public boolean recording;
 
+    private long fallacyCount() {
+        return pages.values().stream().filter(p -> p.fallacy != null).count();
+    }
+    public boolean hasOrdinarySpace() {
+        return pages.size() - fallacyCount() < MAX_PAGES;
+    }
+
+    /** All local imports and creations pass through the same two independent quotas. */
+    Page insert(Page p) {
+        if (p.fallacy == null) require(hasOrdinarySpace(), "普通手记已达 128 页上限");
+        else require(fallacyCount() < MAX_FALLACIES, "谬误已达 256 页上限");
+        pages.put(p.id, p);
+        return p;
+    }
+
     public Page create(Kind kind, String title) {
-        require(pages.size() < MAX_PAGES, "已达到 128 个任务上限");
         Page p = new Page();
         p.kind = Objects.requireNonNull(kind);
         p.rename(title);
-        pages.put(p.id, p);
-        return p;
+        return insert(p);
+    }
+
+    public Page createFallacy(String title, String topic, String when) {
+        Page p = new Page();
+        p.kind = Kind.NOTE;
+        p.rename(title);
+        p.fallacy = new Fallacy(topic, Stage.OPEN);
+        p.add(Fallacy.entry("初见", when, title), "", false, 0, 0);
+        return insert(p);
+    }
+
+    public List<Page> fallacies(Stage stage, String query) {
+        String key = query.strip().toLowerCase(Locale.ROOT);
+        return pages.values().stream()
+            .filter(p -> p.fallacy != null && (stage == null || stage == p.fallacy.stage()))
+            .filter(p -> key.isEmpty() || p.title.toLowerCase(Locale.ROOT).contains(key)
+                    || p.fallacy.topic().toLowerCase(Locale.ROOT).contains(key)
+                    || p.cells.values().stream().anyMatch(c -> c.text.toLowerCase(Locale.ROOT).contains(key))
+                    || p.edges.stream().anyMatch(e -> e.label.toLowerCase(Locale.ROOT).contains(key)))
+            .toList();
     }
 
     /** Legacy callers have no confirmation UI. Never implicitly cascade through their decisions. */
@@ -44,24 +97,28 @@ public final class Notebook {
      * No mutation occurs on preview. A replacement book, page or cell invalidates a stale dialog. */
     public final class Forget {
         public final Page page;
-        public final Cell cell;
+        public final List<Cell> targets;
+        private final Set<String> selectedIds;
+        private final List<Edge> affected;
         private final Map<Page,List<Cell>> references = new LinkedHashMap<>();
         private final int cells, links;
         private final long dueAt;
 
-        private Forget(Page page, Cell cell) {
+        private Forget(Page page, List<Cell> targets) {
             require(page != null && pages.get(page.id) == page, "这页已不在当前手记中");
-            require(cell == null ? !page.id.startsWith("@")
-                    : page.cells.get(cell.id) == cell && !cell.id.startsWith("@"), "不能遗忘预设原文或失效的单元格");
             this.page = page;
-            this.cell = cell;
-            this.dueAt = cell == null ? page.dueAt : 0;
-            this.cells = cell == null ? page.cells.size() : 1;
-            int count = 0;
-            if (cell != null) {
-                count = page.incident(Set.of(cell.id));
-            } else {
-                count = page.edges.size();
+            this.targets = targets;
+            selectedIds = ids(targets);
+            require(selectedIds.size() == targets.size(), "选区已失效");
+            for (Cell c : targets)
+                require(page.cells.get(c.id) == c && !c.id.startsWith("@"), "不能遗忘预设原文或失效的单元格");
+            dueAt = wholePage() ? page.dueAt : 0;
+            cells = wholePage() ? page.cells.size() : targets.size();
+            affected = page.edges.stream().filter(e -> wholePage()
+                    || selectedIds.contains(e.from) || selectedIds.contains(e.to)).toList();
+            int count = affected.size();
+            if (wholePage()) {
+                require(!page.id.startsWith("@"), "不能遗忘预设原文");
                 for (Page other : pages.values()) {
                     if (other == page || other.kind != Kind.DECISION) continue;
                     var matches = other.cells.values().stream().filter(c -> page.id.equals(c.ref)).toList();
@@ -74,6 +131,10 @@ public final class Notebook {
             links = count;
         }
         private Notebook owner() { return Notebook.this; }
+        public boolean wholePage() { return targets.isEmpty(); }
+        public long externalLinks() {
+            return affected.stream().filter(e -> selectedIds.contains(e.from) != selectedIds.contains(e.to)).count();
+        }
         public int cells() { return cells; }
         public int links() { return links; }
         public int references() { return references.values().stream().mapToInt(List::size).sum(); }
@@ -81,7 +142,15 @@ public final class Notebook {
         public boolean reminder() { return dueAt > 0; }
     }
 
-    public Forget previewForget(Page page, Cell cell) { return new Forget(page, cell); }
+    public Forget previewForget(Page page, Cell cell) {
+        return new Forget(page, cell == null ? List.of() : List.of(cell));
+    }
+
+    public Forget previewForgetSelection(Page page, Collection<Cell> selection) {
+        var targets = List.copyOf(selection);
+        require(!targets.isEmpty(), "请先选择单元格");
+        return new Forget(page, targets);
+    }
 
     private static Set<String> ids(List<Cell> cells) {
         var ids = new HashSet<String>();
@@ -91,11 +160,12 @@ public final class Notebook {
 
     public void forget(Forget action) {
         require(action != null && action.owner() == this, "手记已切换，请重新选择");
-        var now = previewForget(action.page, action.cell);
+        var now = new Forget(action.page, action.targets);
         require(now.cells == action.cells && now.links == action.links && now.dueAt == action.dueAt
+                && now.selectedIds.equals(action.selectedIds) && now.affected.equals(action.affected)
                 && now.references.equals(action.references), "关联内容已变化，请返回后重新确认");
-        if (action.cell != null) {
-            action.page.remove(action.cell.id);
+        if (!action.wholePage()) {
+            action.page.drop(now.selectedIds);
             return;
         }
         // Only remove the reference cards and their incident edges. Never follow a reference
@@ -107,7 +177,7 @@ public final class Notebook {
 
     public Cell reference(Page decision, Page source, int x, int y) {
         require(decision.kind == Kind.DECISION && source.kind != Kind.DECISION &&
-            pages.get(decision.id) == decision && pages.get(source.id) == source, "只能引用已有的记录、定时、回忆或聆听任务");
+            pages.get(decision.id) == decision && pages.get(source.id) == source, "只能引用已有的记录、谬误、定时、回忆或聆听任务");
         Cell c = decision.add(source.title, "", false, x, y);
         c.ref = source.id;
         return c;
@@ -134,6 +204,7 @@ public final class Notebook {
     public static final class Page {
         public String id = UUID.randomUUID().toString();
         public Kind kind;
+        public Fallacy fallacy;
         public String title = "";
         public String origin = "";
         public long dueAt;
@@ -249,11 +320,14 @@ public final class Notebook {
         return s.substring(0, Character.isHighSurrogate(s.charAt(limit-1)) ? limit-1 : limit);
     }
     public void validate() {
-        require(version == 1 && pages.size() <= MAX_PAGES && journal.size() <= 512, "思绪数据版本或容量异常");
+        require(version == 1 && pages.size() <= MAX_PAGES + MAX_FALLACIES && journal.size() <= 512, "思绪数据版本或容量异常");
+        long inquiries = fallacyCount();
+        require(inquiries <= MAX_FALLACIES && pages.size() - inquiries <= MAX_PAGES, "手记分区容量异常");
         for (String line:journal) require(line!=null && line.length()<=512,"回忆记录异常");
         for (var p: pages.values()) {
             require(p.kind != null && p.id != null && !p.id.isBlank() && pages.get(p.id) == p && p.cells.size()<=MAX_CELLS &&
                     p.edges.size()<=MAX_EDGES && p.origin != null, "任务数据异常");
+            require(p.fallacy == null || p.kind == Kind.NOTE && p.origin.isEmpty() && p.dueAt == 0, "谬误只能写在个人记录中");
             p.rename(p.title);
             for(var c: p.cells.values()) {
                 require(c.id!=null && !c.id.isBlank() && p.cells.get(c.id)==c && (c.ref.isEmpty() || p.kind==Kind.DECISION &&

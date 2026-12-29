@@ -6,6 +6,9 @@ modId="thoughts"
 version="${moduleVersion}"
 displayName="思绪 · Thoughts"
 description='''Private mind maps, reminders, recollections, received messages, decision trees and a crafting calculator.'''
+[[mixins]]
+config="thoughts.mixins.json"
+
 [[dependencies.thoughts]]
 modId="neoforge"
 type="required"

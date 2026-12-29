@@ -4,6 +4,8 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import java.util.ArrayDeque;
+import org.lwjgl.glfw.GLFW;
 import static com.mcspacesim.thoughts.client.Folio.*;
 
 /** Shared measurements keep the writing area, button bounds and board input in the same coordinates. */
@@ -45,6 +47,36 @@ abstract class FolioScreen extends Screen {
     protected EditBox field(String name,int x,int y,int w,int len,String value,java.util.function.Consumer<String> update){
         // Keep vanilla cursor, selection, clipboard and IME handling. Draw a recessed ink well underneath.
         var f=addRenderableWidget(new EditBox(font,x+4,y+5,w-8,10,Component.literal(name)){
+            private final ArrayDeque<String> undo=new ArrayDeque<>(),redo=new ArrayDeque<>();
+            private String last=value;
+            private boolean restoring;
+            @Override public void setResponder(java.util.function.Consumer<String> listener){
+                super.setResponder(ignored->{
+                    String next=getValue();
+                    // Vanilla also calls the responder on cursor movement and selection changes.
+                    if(next.equals(last))return;
+                    if(!restoring){
+                        if(undo.size()==50)undo.removeFirst();
+                        undo.addLast(last);redo.clear();
+                    }
+                    last=next;
+                    listener.accept(next);
+                });
+            }
+            @Override public boolean keyPressed(int key,int scan,int mods){
+                if(isFocused() && (hasControlDown() || (mods&GLFW.GLFW_MOD_CONTROL)!=0)
+                        && (key==GLFW.GLFW_KEY_Z || key==GLFW.GLFW_KEY_Y)){
+                    boolean forward=key==GLFW.GLFW_KEY_Y || (mods&GLFW.GLFW_MOD_SHIFT)!=0;
+                    var from=forward?redo:undo;
+                    if(!from.isEmpty()){
+                        (forward?undo:redo).addLast(last);
+                        restoring=true;
+                        try{setValue(from.removeLast());}finally{restoring=false;}
+                    }
+                    return true;
+                }
+                return super.keyPressed(key,scan,mods);
+            }
             @Override public void renderWidget(GuiGraphics g,int mx,int my,float dt){
                 int x=getX()-4,y=getY()-5;
                 clipped(g,x,y,w,18,isFocused()?theme.cloth:0xff9f744c);
@@ -62,8 +94,11 @@ abstract class FolioScreen extends Screen {
         return f;
     }
     protected void hint(GuiGraphics g,String text,int w,int color,int mx,int my){
-        g.drawString(font,fit(text,w),left,bottom()+5,color,false);
-        if(font.width(text)>w && mx>=left && mx<left+w && my>=bottom() && my<bottom()+18)
+        hint(g,text,left,w,color,mx,my);
+    }
+    protected void hint(GuiGraphics g,String text,int x,int w,int color,int mx,int my){
+        g.drawString(font,fit(text,w),x,bottom()+5,color,false);
+        if(font.width(text)>w && mx>=x && mx<x+w && my>=bottom() && my<bottom()+18)
             g.renderTooltip(font,font.split(Component.literal(text),Math.min(240,panel-8)),mx,my);
     }
 }

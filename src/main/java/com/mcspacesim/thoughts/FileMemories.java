@@ -12,7 +12,7 @@ public final class FileMemories {
         if(book==null || key==null || title==null || title.isBlank())return false;
         String origin="wenjian:"+key;
         for(var page:book.pages.values())if(page.origin.equals(origin))return false;
-        if(book.pages.size()>=Notebook.MAX_PAGES)return false;
+        if(!book.hasOrdinarySpace())return false;
         String clean=title.strip().replaceAll("[\\p{Cntrl}]", " ");
         if(clean.length()>64)clean=clean.substring(0,Character.isHighSurrogate(clean.charAt(63))?63:64);
         if(clean.isBlank())return false;

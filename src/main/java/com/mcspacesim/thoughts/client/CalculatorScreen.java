@@ -32,16 +32,26 @@ final class CalculatorScreen extends FolioScreen {
     private EditBox expression;
     private Calculator.Result result;
     private String problem="",lastFormula="";
-    private Key copy,save,reuse;
+    private Key copy,save,reuse,convert;
+    private boolean converting;
     CalculatorScreen(Screen parent,String label,Consumer<String> write){
         super("计算器");this.parent=parent;this.write=write;this.writeLabel=label;
     }
-    @Override public void onClose(){minecraft.setScreen(parent);}
+    @Override public void onClose(){
+        if(converting){converting=false;switchMode(mode);}
+        else minecraft.setScreen(parent);
+    }
     private void switchMode(int next){
         mode=next;tip="";clearWidgets();setFocused(null);init();
     }
     @Override protected void init(){
-        layout(CALC,"计算器");
+        layout(CALC,converting?TABS[mode]+" · 换算":"计算器");
+        if(converting){
+            btn("复制换算",left,bottom(),63,()->{minecraft.keyboardHandler.setClipboard(converted());tip="已复制换算结果";});
+            save=main(writeLabel,right-74,bottom(),74,()->{write.accept(converted());minecraft.setScreen(parent);});
+            save.active=write!=null && converted().length()<=1024;
+            return;
+        }
         int tab=(panel+3)/4;
         for(int i=0;i<4;i++){
             int k=i,x=left+tab*i;
@@ -74,6 +84,8 @@ final class CalculatorScreen extends FolioScreen {
         }
         int wide=right-split-6;
         int x=split+6;
+        convert=btn("组 / cb",right-47,section+2,45,()->{converting=true;switchMode(mode);});
+        convert.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("1 组 = 64 件，1 cb = 27 组 = 1728 件")));
         reuse=btn(mode==0?"清空":"代入算式",x,bottom()-66,wide,()->{
             lastFormula="";entries[0][0]=mode==0?"":result.value();switchMode(0);
         });
@@ -97,11 +109,11 @@ final class CalculatorScreen extends FolioScreen {
     @Override public boolean mouseClicked(double mx,double my,int button){
         boolean used=super.mouseClicked(mx,my,button);
         // A keypad click would otherwise leave the button focused, swallowing the next typed digit.
-        if(used && minecraft.screen==this && (mode==0 || !children().contains(getFocused())))setFocused(expression);
+        if(used && !converting && minecraft.screen==this && (mode==0 || !children().contains(getFocused())))setFocused(expression);
         return used;
     }
     @Override public boolean keyPressed(int key,int scan,int mods){
-        if(key==257||key==335){
+        if(!converting && (key==257||key==335)){
             if(mode==0)press("=");else compute();
             return true;
         }
@@ -114,15 +126,36 @@ final class CalculatorScreen extends FolioScreen {
                 case 1 -> Calculator.craft(a[0],a[1],a[2],a[3]);
                 case 2 -> Calculator.collect(a[0],a[1],a[2]);
                 case 3 -> Calculator.production(a[0],a[1],a[2],a[3]);
-                default -> {
-                    String value=Calculator.evaluate(a[0]);
-                    yield new Calculator.Result("= "+value,"",value);
-                }
+                default -> Calculator.arithmetic(a[0]);
             };
         }catch(IllegalArgumentException e){problem=e.getMessage();}
-        copy.active=result!=null;
+        convert.active=copy.active=result!=null;
         reuse.active=mode==0||result!=null;
         save.active=result!=null&&write!=null&&snapshot().length()<=1024;
+    }
+    private String converted(){
+        StringBuilder text=new StringBuilder(snapshot());
+        for(var q:result.quantities())text.append('\n').append(q.line());
+        return text.toString();
+    }
+    private void renderUnits(GuiGraphics g,int mx,int my,float dt){
+        g.drawString(font,"1 组 = 64 件     1 cb = 27 组 = 1728 件",left,top+2,theme.ink,false);
+        int row=Math.min(62,(bottom()-top-21)/result.quantities().size());
+        int y=top+17;
+        String hover="";
+        for(var q:result.quantities()){
+            clipped(g,left,y,panel,row-3,0xcbfff1c8);
+            g.drawString(font,fit(q.label()+"  "+q.items()+"件",panel-14),left+7,y+4,theme.ink,false);
+            g.drawString(font,fit(q.summary(),panel-14),left+7,y+16,INK,false);
+            if(!q.packed().isEmpty())g.drawString(font,fit(q.packed(),panel-14),left+7,y+28,FADED,false);
+            if(mx>=left && mx<right && my>=y && my<y+row && (font.width(q.summary())>panel-14
+                    || font.width(q.items())>panel-55 || font.width(q.packed())>panel-14))hover=q.line();
+            y+=row;
+        }
+        super.render(g,mx,my,dt);
+        String message=!tip.isBlank()?tip:!save.active?"无法写入手记":"可输入 1cb+2组+3";
+        hint(g,message,left+68,panel-147,FADED,mx,my);
+        if(!hover.isBlank())g.renderTooltip(font,font.split(Component.literal(hover),Math.min(panel-12,240)),mx,my);
     }
     private String snapshot(){
         if(mode==0)return (lastFormula.isEmpty()?entries[0][0]:lastFormula)+" = "+result.value();
@@ -136,6 +169,7 @@ final class CalculatorScreen extends FolioScreen {
     }
     @Override public void render(GuiGraphics g,int mx,int my,float dt){
         sheet(g);
+        if(converting){renderUnits(g,mx,my,dt);return;}
         if(mode!=0)for(int i=0;i<LABELS[mode].length;i++)
             g.drawString(font,LABELS[mode][i],left,section+i*(step+4)+5,INK,false);
         fill(g,split,section,1,bottom()-section-6,0x68593c2a);
@@ -143,18 +177,22 @@ final class CalculatorScreen extends FolioScreen {
         int h=bottom()-section-70;
         clipped(g,x,section,w,h,0x32552612);
         clipped(g,x+1,section+1,w-2,h-2,0xcbfff1c8);
-        g.drawString(font,"计算结果",x+6,section+5,theme.ink,false);
-        fill(g,x+5,section+17,w-10,1,0x68593c2a);
-        if(h>=116)theme.book(g,x+(w-96)/2,section+h-68);
+        g.drawString(font,"计算结果",x+6,section+6,theme.ink,false);
+        fill(g,x+5,section+21,w-10,1,0x68593c2a);
+        if(h>=136)theme.book(g,x+(w-96)/2,section+h-68);
         String primary=result!=null?result.main():problem;
         String secondary=result!=null?(mode==0?lastFormula:result.detail()):"";
         g.drawString(font,fit(primary,w-12),x+6,section+24,result==null?RED:INK,false);
         g.drawString(font,fit(secondary,w-12),x+6,section+38,FADED,false);
+        if(result!=null && h>=67){
+            var first=result.quantities().getFirst();
+            g.drawString(font,fit(first.label()+"  "+first.summary(),w-12),x+6,section+52,theme.ink,false);
+        }
         super.render(g,mx,my,dt);
         String message=tip.isEmpty()?HELP[mode]:tip;
         if(result!=null&&!save.active)message=write==null?"请先打开手记再保存":"算式过长，缩短后可以记入手记";
         hint(g,message,panel,FADED,mx,my);
-        if(mx>=x && mx<right && my>=section && my<section+h && result!=null)
+        if(mx>=x && mx<right && my>=section+22 && my<section+h && result!=null)
             g.renderTooltip(font,font.split(Component.literal(fit(snapshot().replace('\n',' '),Math.min(2300,panel*6))),Math.min(panel-20,240)),mx,my);
     }
 }

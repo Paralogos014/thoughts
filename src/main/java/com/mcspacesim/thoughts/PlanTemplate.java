@@ -35,8 +35,6 @@ public record PlanTemplate(String title, List<Card> cards, List<Arrow> links) {
             if(before==page.edges.size())throw new IllegalArgumentException("重复连线");
         }
         page.arrange();
-        if(book.pages.size()>=Notebook.MAX_PAGES)throw new IllegalArgumentException("任务数已满");
-        book.pages.put(page.id,page);
-        return page;
+        return book.insert(page);
     }
 }

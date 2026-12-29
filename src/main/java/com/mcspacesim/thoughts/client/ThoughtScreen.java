@@ -1,6 +1,9 @@
 package com.mcspacesim.thoughts.client;
 
 import com.mcspacesim.thoughts.BriefingDesk;
+import com.mcspacesim.thoughts.CanvasEdits;
+import com.mcspacesim.thoughts.CanvasLayout;
+import com.mcspacesim.thoughts.CanvasLayout.Bounds;
 import com.mcspacesim.thoughts.Notebook;
 import com.mcspacesim.thoughts.FileMemories;
 import com.mcspacesim.thoughts.Notebook.*;
@@ -17,16 +20,29 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
+import org.lwjgl.glfw.GLFW;
 import static com.mcspacesim.thoughts.client.ThoughtClient.*;
 
 final class ThoughtScreen extends FolioScreen {
-    private enum View { INDEX, MAP, NAME, CARD, ICONS, LINK, REFERENCES, RECALL, MAIL, TEMPLATES, READ, REMOVE }
+    private enum Section { NOTES, DECISIONS, FALLACIES }
+    private enum View { INDEX, MAP, NAME, CARD, ICONS, LINK, LINKS, REFERENCES, RECALL, MAIL, TEMPLATES, READ, REMOVE }
+    private final CanvasEdits edits=new CanvasEdits();
+    private boolean moved;
+    private Set<Cell> selection=Set.of();
+    private CanvasMenu menu;
+    private boolean rightDown,boxing,additive;
+    private double startX,startY,endX,endY;
+    private int insertX,insertY;
+    private Set<Cell> preview=Set.of();
     private final Screen parent;
     private Notebook book;
     private BriefingDesk privateDesk;
     private boolean centerOnOpen;
     private boolean fromPlanDetails;
-    private boolean decisions;
+    private Section section;
+    private Stage filter, progress;
+    private String topic="", period="", entryType="", fallacyQuery="";
+    private int notesOffset;
     private View view=View.INDEX, returnView=View.INDEX;
     private Page page, previous;
     private Cell chosen, target, dragging;
@@ -39,7 +55,7 @@ final class ThoughtScreen extends FolioScreen {
     private double zoom=1, panX=16, panY=12, grabX,grabY;
     private final Map<String,ItemStack> icons=new HashMap<>();
     private List<ItemStack> catalogue;
-    private static final int W=138,H=57;
+    private static final int W=CanvasLayout.WIDTH,H=CanvasLayout.HEIGHT;
     private int TOP;
     private final List<Folio> rowThemes=new ArrayList<>();
     private final List<String> suffixes=new ArrayList<>();
@@ -51,14 +67,15 @@ final class ThoughtScreen extends FolioScreen {
     private List<Runnable> actions;
     private List<ItemStack> choices=List.of();
     private List<String> rows;
-    private String hoveredRelation,hoveredCell;
+    private Edge hoveredRelation;
+    private String hoveredCell;
     private int graphMouseX,graphMouseY;
     private EditBox input;
 
     ThoughtScreen(Screen parent,boolean decisions) {
         super("思绪");
         this.parent=parent;
-        this.decisions=decisions;
+        section=decisions?Section.DECISIONS:Section.NOTES;
         book=ThoughtClient.book;
     }
     /** Reuse the canvas and its input handling, never copy private pages to the ordinary notebook. */
@@ -67,6 +84,7 @@ final class ThoughtScreen extends FolioScreen {
         screen.privateDesk=desk;
         screen.book=desk.book();
         screen.page=page;
+        screen.edits.open(page);
         screen.view=View.MAP;
         screen.centerOnOpen=true;
         return screen;
@@ -83,15 +101,29 @@ final class ThoughtScreen extends FolioScreen {
         if(privateDesk==null)ThoughtClient.changed();
         else ThoughtClient.deskChanged();
     }
+    private void select(Collection<Cell> cells){
+        selection=Set.copyOf(cells);
+        chosen=selection.size()==1?selection.iterator().next():null;
+    }
+    private void choose(Cell c){select(c==null?List.of():List.of(c));}
+    private void modify(Runnable change){
+        edits.edit(selection,change);
+        changed();
+    }
     @Override public void removed(){flush();}
     @Override public void onClose(){
+        if(menu!=null || rightDown){resetPointer();return;}
         switch(view){
-            case INDEX -> minecraft.setScreen(parent);
+            case INDEX -> {
+                if(section==Section.FALLACIES){
+                    section=Section.NOTES;offset=notesOffset;tip="";refresh();
+                }else minecraft.setScreen(parent);
+            }
             case MAP -> {
                 if(linking) {linking=false;refresh();}
                 else if(privateDesk!=null)minecraft.setScreen(parent);
                 else if(previous!=null) {Page p=previous;previous=null;open(p);}
-                else {offset=indexOffset;view=View.INDEX;refresh();}
+                else {edits.open(null);offset=indexOffset;view=View.INDEX;refresh();}
             }
             case ICONS -> go(View.CARD);
             case READ -> {
@@ -113,11 +145,15 @@ final class ThoughtScreen extends FolioScreen {
     void letterChanged(){
         if(privateDesk!=null){
             revoked();
-        }else if(view==View.INDEX || view==View.READ && !letterId.isEmpty())refresh();
+        }else if(view==View.INDEX && section!=Section.FALLACIES || view==View.READ && !letterId.isEmpty())refresh();
     }
     private boolean revoked(){
-        if(privateDesk==null)return book==null||book!=ThoughtClient.book;
+        if(privateDesk==null){
+            if(book!=null&&book==ThoughtClient.book)return false;
+            edits.clear();return true;
+        }
         if(privateDesk==desk())return false;
+        edits.clear();
         clearWidgets();setFocused(null);
         if(minecraft.screen==this)minecraft.setScreen(((BriefingScreen)parent).index());
         return true;
@@ -129,24 +165,20 @@ final class ThoughtScreen extends FolioScreen {
     private void closeLetter(){
         letterId="";offset=letterOffset;view=View.INDEX;tip="";refresh();
     }
-    private void go(View v){offset=0;view=v;linking=false;dragging=null;panning=false;tip="";refresh();}
+    private void resetPointer(){
+        menu=null;rightDown=boxing=panning=false;preview=Set.of();dragging=null;
+    }
+    private void go(View v){offset=0;view=v;linking=false;resetPointer();tip="";refresh();}
     private void open(Page p){
-        page=p;chosen=null;
+        page=p;choose(null);target=null;edits.open(p);
         go(View.MAP);centerBoard();
     }
-    private void centerBoard(){
-        int lowX=0,lowY=0,highX=W,highY=H;
-        if(!page.cells.isEmpty()){
-            lowX=lowY=Integer.MAX_VALUE;
-            highX=highY=Integer.MIN_VALUE;
-            for(Cell c:page.cells.values()){
-                lowX=Math.min(lowX,c.x);lowY=Math.min(lowY,c.y);
-                highX=Math.max(highX,c.x+W);highY=Math.max(highY,c.y+H);
-            }
-        }
-        zoom=Math.clamp(Math.min((panel-14.0)/(highX-lowX),(bottom()-TOP-16.0)/(highY-lowY)),.32,1);
-        panX=(panel-(lowX+highX)*zoom)/2;
-        panY=(bottom()-TOP-5-(lowY+highY)*zoom)/2;
+    private void centerBoard(){center(page.cells.values());}
+    private void center(Collection<Cell> cells){
+        Bounds b=cells.isEmpty()?new Bounds(0,0,W,H):Bounds.of(cells);
+        zoom=Math.clamp(Math.min((panel-14.0)/(b.right()-b.left()),(bottom()-TOP-16.0)/(b.bottom()-b.top())),.32,1);
+        panX=(panel-(b.left()+b.right())*zoom)/2;
+        panY=(bottom()-TOP-5-(b.top()+b.bottom())*zoom)/2;
     }
     private void refresh(){clearWidgets();setFocused(null);init();}
     private void box(int x,int y,int w,int len,String value,java.util.function.Consumer<String> update){
@@ -183,7 +215,9 @@ final class ThoughtScreen extends FolioScreen {
             if(local!=null)btn("遗忘",x+width+3,line+1,37,()->askForget(local,null))
                     .setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("遗忘「"+local.title+"」")));
         }
-        if(rows.isEmpty())empty(x,y,w,view==View.INDEX?"从左侧开始新的一页":"这里还没有记录");
+        if(rows.isEmpty())empty(x,y,w,view!=View.INDEX?"这里还没有记录":
+            section!=Section.FALLACIES?"从左侧开始新的一页":
+            filter==null&&fallacyQuery.isBlank()?"记下第一次意外，往后再来解释。":"没有符合条件的谬误");
     }
     private void empty(int x,int y,int w,String text){
         int center=x+w/2,cy=(y+bottom()-5)/2;
@@ -194,7 +228,7 @@ final class ThoughtScreen extends FolioScreen {
     }
     private Folio activeTheme(){
         return switch(view){
-            case INDEX -> decisions?DECISION:NOTE;
+            case INDEX -> section==Section.DECISIONS?DECISION:NOTE;
             case READ -> !letterId.isEmpty()?LISTEN:of(page.kind);
             case TEMPLATES -> DECISION;
             case MAIL -> LISTEN;
@@ -212,12 +246,13 @@ final class ThoughtScreen extends FolioScreen {
             }));
         }else if(view==View.MAP){
             minecraft.setScreen(new CalculatorScreen(this,"记入本页",text->{
-                chosen=page.add(text,"",false,0,0);place();linking=false;changed();
+                modify(()->{choose(page.add(text,"",false,0,0));place();});linking=false;
             }));
         }else minecraft.setScreen(new CalculatorScreen(this,"存为手记",ThoughtClient::saveCalculation));
     }
     @Override protected void init(){
         if(revoked())return;
+        menu=null;
         ink.clear(); rows=new ArrayList<>(); actions=new ArrayList<>(); input=null;
         rowThemes.clear();suffixes.clear();forgetRows.clear();
         // A letter may have been withdrawn while another screen covered the reader.
@@ -226,17 +261,18 @@ final class ThoughtScreen extends FolioScreen {
             letterId="";offset=letterOffset;view=View.INDEX;tip="";
         }
         heading=switch(view) {
-            case INDEX -> decisions?"决策树":"我的思绪";
-            case NAME -> (creating?"新建":"编辑")+" · "+kind.label;
-            case MAP -> page.title;
-            case CARD -> "单元格";
+            case INDEX -> switch(section){case NOTES->"我的思绪";case DECISIONS->"决策树";case FALLACIES->"谬误";};
+            case NAME -> (creating?"新建":"编辑")+" · "+(namingFallacy()?"谬误":kind.label);
+            case MAP -> page.fallacy==null?page.title:page.fallacy.stage().label+" · "+page.title;
+            case CARD -> entryType.isEmpty()?"单元格":"续记";
             case ICONS -> "物品图标";
             case LINK -> "关系说明";
+            case LINKS -> "管理连线 · "+page.edges.size()+" 条";
             case REFERENCES -> "引用已有任务";
             case MAIL -> "聆听预设";
             case TEMPLATES -> "使用可编辑的决策模板";
             case RECALL -> "回忆 · 按文字或时间检索";
-            case REMOVE -> forgetting.cell==null?"遗忘整页":"遗忘单元格";
+            case REMOVE -> forgetting.wholePage()?"遗忘整页":forgetting.cells()>1?"遗忘所选":"遗忘单元格";
             case READ -> mail==null?"阅读":mail.title();
         };
         layout(activeTheme(),heading);TOP=top+23;
@@ -250,10 +286,14 @@ final class ThoughtScreen extends FolioScreen {
             case CARD -> card();
             case ICONS -> picker();
             case LINK -> relation();
+            case LINKS -> {
+                for(Edge edge:page.edges)row(description(edge),()->selectEdge(edge));
+                list(top);
+            }
             case REFERENCES -> {
                 for(var p:book.pages.values())if(p.kind!=Kind.DECISION)
-                    row(p.kind.label+"   "+p.title+"   "+p.count(),()->{
-                        chosen=book.reference(page,p,0,0);place();changed();go(View.MAP);
+                    row((p.fallacy==null?p.kind.label:"谬误")+"   "+p.title+"   "+p.count(),()->{
+                        modify(()->{choose(book.reference(page,p,0,0));place();});go(View.MAP);
                     });
                 list(top);
             }
@@ -277,7 +317,7 @@ final class ThoughtScreen extends FolioScreen {
                 search();
                 if(query.isBlank())tip="点选一条存入回忆，支持输入日期或时分";
                 for(String s:book.recall(query))row(s,()->{
-                    chosen=page.add(s,"",false,0,0);place();changed();go(View.MAP);
+                    modify(()->{choose(page.add(s,"",false,0,0));place();});go(View.MAP);
                 });
                 list(top+24); if(!book.recording)tip="日志记录已关，可在思绪首页开启";
             }
@@ -298,15 +338,29 @@ final class ThoughtScreen extends FolioScreen {
         forgetting=book.previewForget(p,cell);
         returnView=view;forgetOffset=offset;go(View.REMOVE);
     }
+    private void askForgetSelection(){
+        if(view!=View.MAP||revoked())return;
+        forgetting=book.previewForgetSelection(page,selection);
+        returnView=view;forgetOffset=offset;go(View.REMOVE);
+    }
     private void confirmForget(){
         var request=forgetting;
         Page source=request.page;
-        Cell cell=request.cell;
+        Cell cell=request.wholePage()?null:request.targets.getFirst();
+        boolean group=request.targets.size()>1;
         int x=left+4;
-        String name=cell==null?source.title:cell.text.isBlank()?cell.item:cell.text.replace('\n',' ');
+        String name=cell==null||group?source.title:cell.text.isBlank()?cell.item:cell.text.replace('\n',' ');
         label("「"+name+"」",x,top+7,theme.ink);
         label("将移除 "+request.cells()+" 个单元格，共 "+request.links()+" 条相关连线。",x,top+26,INK);
-        if(request.references()>0){
+        if(group){
+            long outside=request.externalLinks();
+            label("选区内 "+(request.links()-outside)+" 条，与其余格子相连 "+outside+" 条。",x,top+42,INK);
+            label("保留本页、未选中的格子和引用的原任务。",x,top+56,INK);
+            String sample=source.cells.values().stream().filter(request.targets::contains)
+                    .limit(3).map(c->fit(endpoint(c),(panel-52)/3))
+                    .collect(java.util.stream.Collectors.joining("、"));
+            label(sample+(request.cells()>3?" 等":""),x,top+73,FADED);
+        }else if(request.references()>0){
             label("另有 "+request.decisions()+" 棵决策树中的 "+request.references()+" 张引用卡",x,top+42,RED);
             label("会连同卡上的批注一起移除。",x,top+56,RED);
         }else if(cell!=null&&!cell.ref.isEmpty()){
@@ -329,8 +383,11 @@ final class ThoughtScreen extends FolioScreen {
             if(revoked()||view!=View.REMOVE||request!=forgetting)return;
             if(privateDesk==null)book.forget(request);
             else privateDesk.forget(request);
+            // Confirmed forgetting must also discard any earlier copies or snapshots of the content.
+            edits.clear();
+            if(cell!=null)edits.open(page);
             changed();flush();
-            forgetting=null;chosen=target=dragging=null;reader=draft=icon="";
+            forgetting=null;choose(null);target=dragging=null;reader=draft=icon="";
             if(cell!=null)go(View.MAP);
             else if(privateDesk!=null)minecraft.setScreen(parent);
             else if(previous!=null){Page tree=previous;previous=null;open(tree);}
@@ -339,10 +396,13 @@ final class ThoughtScreen extends FolioScreen {
                 offset=returnView==View.INDEX?forgetOffset:indexOffset;
                 tip="";refresh();
             }
-        }).setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("遗忘「"+Notebook.cut(name,128)+"」")));
+        }).setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(
+                group?"遗忘选中的 "+request.cells()+" 格":"遗忘「"+Notebook.cut(name,128)+"」")));
     }
 
     private void home(){
+        if(section==Section.FALLACIES){fallacies();return;}
+        boolean decisions=section==Section.DECISIONS;
         int side=Math.min(116,panel/3),start=left+side+15;
         int step=Math.min(28,(bottom()-top-20)/6);
         label(decisions?"规划":"新建任务",left+2,top+2,theme.ink);
@@ -381,32 +441,75 @@ final class ThoughtScreen extends FolioScreen {
                 letterOffset=offset;letterId=id;reader="";go(View.READ);
             });
         }
-        for(Page p:book.pages.values())if(decisions==(p.kind==Kind.DECISION)){
-            String extra=FileMemories.isFile(p)?"文件 / 已读":p.dueAt==0?p.count():time(p.dueAt);
+        for(Page p:book.pages.values())if(p.fallacy==null && decisions==(p.kind==Kind.DECISION)){
+            String extra=FileMemories.isFile(p)?"文件 / 已读":p.origin.startsWith("book:")?"书本 / "+p.cells.size()+" 格":
+                    p.dueAt==0?p.count():time(p.dueAt);
             forgetRows.put(rows.size(),p);
             row(of(p.kind),p.title,extra.isEmpty()?p.cells.size()+" 格":extra,
                 ()->{previous=null;indexOffset=offset;open(p);});
         }
-        key(decisions?NOTE:DECISION,decisions?"思绪":"决策",left,bottom(),side,18,Style.ACTION,true,()->{
-            decisions=!decisions;go(View.INDEX);
+        int w=decisions?side:(side-3)/2;
+        key(decisions?NOTE:DECISION,decisions?"思绪":"决策",left,bottom(),w,18,Style.ACTION,decisions,()->{
+            section=decisions?Section.NOTES:Section.DECISIONS;go(View.INDEX);
+        });
+        if(!decisions)main("谬误",left+w+3,bottom(),side-w-3,()->{
+            notesOffset=offset;section=Section.FALLACIES;go(View.INDEX);
         });
         list(start,top+16,right-start);
+    }
+    private void fallacies(){
+        main("＋谬误",left,top,58,()->newPage(Kind.NOTE));
+        int step=(panel-62)/(Stage.values().length+1);
+        stageFilter(null,left+62,step-2);
+        for(Stage stage:Stage.values())stageFilter(stage,left+62+(stage.ordinal()+1)*step,step-2);
+        box(left,top+23,panel-55,100,fallacyQuery,s->fallacyQuery=s);
+        btn("检索",right-50,top+23,50,()->{offset=0;refresh();});
+        for(Page p:book.fallacies(filter,fallacyQuery)){
+            forgetRows.put(rows.size(),p);
+            String attribute=p.fallacy.topic();
+            String suffix=(attribute.isEmpty()?"":fit(attribute,panel/4)+" · ")+p.fallacy.stage().label;
+            row(NOTE,p.title,suffix,()->{previous=null;indexOffset=offset;open(p);});
+        }
+        list(top+46);
+    }
+    private void stageFilter(Stage stage,int x,int width){
+        key(NOTE,stage==null?"全部":stage.label,x,top,width,18,filter==stage?Style.ACTION:Style.PAPER,false,()->{
+            filter=stage;offset=0;refresh();
+        });
     }
     private String time(long millis){
         return millis<=System.currentTimeMillis()?"已到期":DateTimeFormatter.ofPattern("MM-dd HH:mm")
             .format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()));
     }
     private void read(String s){reader=s;letterId="";returnView=view;go(View.READ);}
-    private void newPage(Kind k){kind=k;creating=true;draft="";minutes="30";go(View.NAME);}
+    private void newPage(Kind k){
+        kind=k;creating=true;draft=topic=period="";minutes="30";indexOffset=offset;go(View.NAME);
+    }
+    private boolean namingFallacy(){return creating?section==Section.FALLACIES:page.fallacy!=null;}
     private void name(){
         int x=left;
         if(panel>365){
             ink.add(()->theme.book(canvas,left,top+17));
             x+=108;
         }
-        label(theme.hint,x,top+2,theme.ink);
-        label("名称",x,top+24,FADED);box(x,top+38,right-x,64,draft,s->draft=s);
-        if(kind==Kind.TIMER) {
+        boolean inquiry=namingFallacy();
+        label(!inquiry?theme.hint:creating?"先记下现象。解释可以留到以后。":"改变状态会保留原有线索和解释。",x,top+2,theme.ink);
+        label(inquiry&&creating?"初见的现象（作为名称）":"名称",x,top+24,FADED);box(x,top+38,right-x,64,draft,s->draft=s);
+        if(inquiry){
+            int second=right-Math.max(120,(right-x)/2);
+            label("属性（如红石）",x,top+66,FADED);
+            box(x,top+81,second-x-6,24,topic,s->topic=s);
+            if(creating){
+                label("初见时期（可空）",second,top+66,FADED);
+                box(second,top+81,right-second,24,period,s->period=s);
+            }else{
+                label("研究状态",second,top+66,FADED);
+                int step=(right-second)/Stage.values().length;
+                for(Stage stepStage:Stage.values())
+                    key(NOTE,stepStage.label,second+step*stepStage.ordinal(),top+81,step-2,18,
+                        progress==stepStage?Style.ACTION:Style.PAPER,false,()->{progress=stepStage;refresh();});
+            }
+        }else if(kind==Kind.TIMER) {
             label(creating?"多少分钟后提醒":"留空保留原时间，填 0 取消，正数重新计时",x,top+66,FADED);
             box(x,top+81,92,6,minutes,s->minutes=s);
             if(!creating && page.dueAt>0)label(time(page.dueAt),x+104,top+86,theme.ink);
@@ -418,7 +521,15 @@ final class ThoughtScreen extends FolioScreen {
                 catch(NumberFormatException e){throw new IllegalArgumentException("请填写分钟数");}
                 if(delay<(creating?1:0)||delay>525600)throw new IllegalArgumentException("时间范围 1～525600 分钟");
             }
-            if(creating){previous=null;page=book.create(kind,draft);} else page.rename(draft);
+            if(creating){
+                previous=null;
+                page=inquiry?book.createFallacy(draft,topic,period):book.create(kind,draft);
+                if(inquiry){filter=null;fallacyQuery="";indexOffset=0;}
+            }else{
+                Fallacy info=inquiry?new Fallacy(topic,progress):null;
+                page.rename(draft);
+                page.fallacy=info;
+            }
             if(delay>0)page.remind(System.currentTimeMillis(),delay);
             if(delay==0)page.dueAt=0;
             changed();flush();
@@ -430,70 +541,121 @@ final class ThoughtScreen extends FolioScreen {
     private void toolbar(){
         int step=Math.min(45,(panel-110)/5);
         int x=left+52;
-        main("＋单元格",left,top,49,()->{chosen=null;edit();});
+        main("＋单元格",left,top,49,()->{choose(null);edit();});
         boolean preset=privateDesk!=null&&privateDesk.fixed(page);
         boolean editable=chosen!=null&&(privateDesk==null||!privateDesk.fixed(chosen));
         btn("编辑",x,top,step-2,this::edit).active=editable;
         btn(linking?"取消":"连线",x+step,top,step-2,()->{linking=!linking;refresh();}).active=chosen!=null;
-        btn("整理",x+step*2,top,step-2,()->{page.arrange();centerBoard();changed();});
+        btn("整理",x+step*2,top,step-2,this::arrange);
         btn(preset?"原文":page.kind==Kind.TIMER?"计时":"设置",x+step*3,top,step-2,()->{
             if(preset){read(page.title+"\n"+privateDesk.description(page));return;}
+            if(page.fallacy!=null){topic=page.fallacy.topic();progress=page.fallacy.stage();}
             creating=false;draft=page.title;kind=page.kind;minutes="";go(View.NAME);
         });
         btn("定位",x+step*4,top,step-2,()->{
-            if(chosen==null)centerBoard();
-            else {zoom=1;panX=(panel-W)/2.0-chosen.x;panY=(bottom()-TOP-5-H)/2.0-chosen.y;}
+            if(selection.isEmpty())centerBoard();else center(selection);
         });
         if(privateDesk!=null)btn("方案页",right-54,top,54,()->minecraft.setScreen(parent));
         else if(page.kind==Kind.DECISION)btn("引用任务",right-54,top,54,()->go(View.REFERENCES));
-        if(FileMemories.isFile(page))btn("添加笔记",right-54,top,54,()->{chosen=null;edit();});
+        else if(page.fallacy!=null)main("＋续记",right-54,top,54,()->{choose(null);edit("线索");});
+        if(FileMemories.isFile(page))btn("添加笔记",right-54,top,54,()->{choose(null);edit();});
         else if(page.kind==Kind.MEMORY)btn("检索日志",right-54,top,54,()->{query="";go(View.RECALL);});
         if(page.cells.isEmpty())empty(left,TOP,panel,FileMemories.isFile(page)?"已读文件只留下标题。添加笔记，写下自己的想法。":theme.hint);
-        if(chosen!=null){
+        if(!page.edges.isEmpty())btn("管理连线",left,bottom(),56,()->go(View.LINKS))
+                .setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal("按方向查找、编辑或删除连线")));
+        if(selection.size()>1){
+            btn("复制所选",right-123,bottom(),60,this::copySelection).active=copyable();
+            btn("取消选择",right-59,bottom(),59,()->{choose(null);refresh();});
+        }else if(chosen!=null){
             if(editable)btn("遗忘此格",right-59,bottom(),59,()->askForget(page,chosen));
-            btn(chosen.ref.isEmpty()?"全文":"打开原页",right-(editable?123:60),bottom(),60,()->{
-                if(chosen.ref.isEmpty())read(chosen.text+(chosen.item.isEmpty()?"":"\n"+chosen.item));
-                else {previous=page;open(book.pages.get(chosen.ref));}
-            });
+            btn(chosen.ref.isEmpty()?"全文":"打开原页",right-(editable?123:60),bottom(),60,this::readChosen);
         }else if(!preset)btn("遗忘本页",right-64,bottom(),64,()->askForget(page,null));
     }
-    private void place(){
-        int x=(int)((panel/2.0-panX)/zoom-W/2.0);
-        int y=(int)(((bottom()-TOP)/2.0-panY)/zoom-H/2.0);
-        var c=chosen;
-        for(int i=0;i<page.cells.size();i++){
-            c.move(x,y);
-            if(page.cells.values().stream().noneMatch(o->o!=c && Math.abs(o.x-c.x)<W+3 && Math.abs(o.y-c.y)<H+3))break;
-            y+=H+8;
-        }
-        if(c.y*zoom+panY+H*zoom>bottom()-TOP)panY=bottom()-TOP-(c.y+H)*zoom-6;
+    private void arrange(){modify(page::arrange);centerBoard();}
+    private void readChosen(){
+        if(chosen.ref.isEmpty())read(chosen.text+(chosen.item.isEmpty()?"":"\n"+chosen.item));
+        else {previous=page;open(book.pages.get(chosen.ref));}
     }
-    private void edit(){
+    private void place(){
+        place(centerX(),centerY());
+    }
+    private int centerX(){return (int)((panel/2.0-panX)/zoom);}
+    private int centerY(){return (int)(((bottom()-TOP-5)/2.0-panY)/zoom);}
+    private void place(int x,int y){
+        x-=W/2;y-=H/2;
+        var c=chosen;
+        // A pasted card should remain reachable even at the edge of the canvas or after
+        // panning outside it. Try the same column in the direction with most room.
+        int dy=y>0?-(H+8):H+8;
+        y=Math.clamp(y,-30000,30000);
+        for(int i=0;i<2*page.cells.size();i++){
+            c.move(x,y+i*dy);
+            if(page.cells.values().stream().noneMatch(o->o!=c && Math.abs(o.x-c.x)<W+3 && Math.abs(o.y-c.y)<H+3))break;
+        }
+        keepVisible();
+    }
+    private void keepVisible(){
+        if(selection.isEmpty())return;
+        var b=Bounds.of(selection);
+        if(b.left()*zoom+panX<0 || b.right()*zoom+panX>panel ||
+                b.top()*zoom+panY<0 || b.bottom()*zoom+panY>bottom()-TOP-5)center(selection);
+    }
+    private void edit(){edit("");}
+    private void edit(String type){
+        entryType=type; period="";
+        insertX=centerX();insertY=centerY();
         draft=chosen==null?"":chosen.text;icon=chosen==null?"":chosen.item;todo=chosen!=null&&chosen.todo;
         go(View.CARD);
     }
     private void card(){
-        label(chosen!=null&&!chosen.ref.isEmpty()?"引用注释（原任务不变）":"写下内容或选择一个物品图标",left,top+3,theme.ink);
+        boolean entry=!entryType.isEmpty();
+        label(entry?"写在新卡上，保留早先的解释":chosen!=null&&!chosen.ref.isEmpty()?"引用注释（原任务不变）":"写下内容或选择一个物品图标",left,top+3,theme.ink);
         box(left,top+18,panel,1024,draft,s->draft=s);
         btn(todo?"待办  开":"待办  关",left,top+46,61,()->{todo=!todo;refresh();});
         btn("选图标",left+66,top+46,54,()->{query="";go(View.ICONS);});
         btn("清除图标",left+125,top+46,61,()->{icon="";refresh();});
         if(!icon.isBlank())ink.add(()->canvas.renderItem(stack(icon),left+195,top+47));
-        main("保存",left,top+78,64,()->{
-            if(chosen==null){chosen=page.add(draft,icon,todo,0,0);place();}
-            else chosen.edit(draft,icon,todo);
-            changed();go(View.MAP);
+        if(entry){
+            int x=left;
+            for(String type:List.of("旧解释","线索","新解释","再遇")){
+                key(NOTE,type,x,top+70,panel/4-3,18,type.equals(entryType)?Style.ACTION:Style.PAPER,false,
+                    ()->{entryType=type;refresh();});
+                x+=panel/4;
+            }
+            label("时期（可空）",left,top+98,FADED);
+            box(left+74,top+93,panel-74,24,period,s->period=s);
+        }
+        main("保存",left,top+(entry?118:78),64,()->{
+            modify(()->{
+                String content=entry?Fallacy.entry(entryType,period,draft):draft;
+                if(chosen==null){choose(page.add(content,icon,todo,0,0));place(insertX,insertY);}
+                else chosen.edit(draft,icon,todo);
+            });
+            go(View.MAP);
+            if(entry)centerBoard();
         });
-        label("移动和改连线会保留勾选。改动待办内容会重置。",left,top+110,FADED);
+        if(!entry)label("移动和改连线会保留勾选。改动待办内容会重置。",left,top+110,FADED);
+    }
+    private String endpoint(Cell c){
+        return Notebook.cut((c.text.isBlank()?c.item:c.text).replace('\n',' '),24);
+    }
+    private String description(Edge e){
+        return endpoint(page.cells.get(e.from()))+" → "+endpoint(page.cells.get(e.to()))
+                +(e.label().isEmpty()?"":"  ·  "+e.label());
+    }
+    private void selectEdge(Edge edge){
+        choose(page.cells.get(edge.from()));target=page.cells.get(edge.to());
+        draft=edge.label();go(View.LINK);
     }
     private void relation(){
-        label("从所选单元格指向目标，可选填关系或条件",left,top+4,theme.ink);
+        int half=(panel-22)/2;
+        label(fit(endpoint(chosen),half)+" → "+fit(endpoint(target),half),left,top+4,theme.ink);
         box(left,top+20,panel,24,draft,s->draft=s);
-        main("保存连线",left,top+48,65,()->{page.link(chosen.id,target.id,draft);changed();go(View.MAP);});
-        btn("移除连线",left+70,top+48,65,()->{
-            page.edges.removeIf(e->e.from().equals(chosen.id)&&e.to().equals(target.id));
-            changed();go(View.MAP);
-        }).active=connection().isPresent();
+        main("保存连线",left,top+48,65,()->{modify(()->page.link(chosen.id,target.id,draft));go(View.MAP);});
+        connection().ifPresent(edge->{
+            key(theme,"删除连线",left+70,top+48,65,18,Style.DANGER,false,()->removeEdge(edge));
+            label("只删除这个方向的连线，保留两端的单元格。",left,top+80,FADED);
+        });
     }
     private Optional<Edge> connection(){
         return page.edges.stream().filter(e->e.from().equals(chosen.id)&&e.to().equals(target.id)).findFirst();
@@ -508,8 +670,135 @@ final class ThoughtScreen extends FolioScreen {
         box(left,top,panel-56,100,query,s->query=s);
         btn("检索",right-51,top,51,()->{offset=0;refresh();});
     }
+    private void removeEdge(Edge edge){
+        modify(()->page.edges.remove(edge));go(View.MAP);tip="已删除连线，可按 Ctrl+Z 撤销";
+    }
+    private boolean copyable(){
+        return !selection.isEmpty() && selection.stream().noneMatch(c->c.id.startsWith("@"));
+    }
+    private void copySelection(){
+        edits.copy(selection);tip="已复制 "+selection.size()+" 格，按 Ctrl+V 粘贴";
+    }
+    private void cutSelection(){
+        edits.cut(book,selection);tip="";linking=false;refresh();
+    }
+    private String cutHint(){
+        long outside=edits.externalLinks();
+        return "待剪切 "+edits.cutCount()+" 格"+(outside>0?" · 跨页断开 "+outside+" 条线":"")+" · Ctrl+V 移至此页";
+    }
+    private void pasteAt(int x,int y){
+        boolean transfer=edits.movingAcrossPages();
+        select(edits.paste(book,x,y,selection));target=null;
+        changed();keepVisible();go(View.MAP);
+        if(transfer)tip="已移入 "+selection.size()+" 格 · Ctrl+Z 同时还原两页";
+    }
+    private void step(boolean forward){
+        select(edits.step(selection,forward));target=null;
+        keepVisible();changed();go(View.MAP);
+        tip=forward?"已重做":"已撤销，按 Ctrl+Y 重做";
+    }
+    private void all(){
+        select(page.cells.values());go(View.MAP);
+    }
+    private void checkSelection(boolean done){
+        modify(()->{for(var c:selection)if(c.todo)c.done=done;});
+    }
+    private void openMenu(double mx,double my){
+        int x=(int)Math.floor((mx-left-panX)/zoom),y=(int)Math.floor((my-TOP-panY)/zoom);
+        Cell cell=cellAt(x,y);
+        Edge edge=cell==null?edgeAt(x,y):null;
+        if(cell!=null && !selection.contains(cell))choose(cell);
+        linking=false;refresh();
+        if(cell!=null){
+            boolean group=selection.size()>1;
+            menu=new CanvasMenu(group?"已选 "+selection.size()+" 个单元格":endpoint(cell));
+            if(group){
+                menu.add("复制所选","Ctrl+C",copyable(),this::copySelection);
+                menu.add("剪切所选","Ctrl+X",copyable(),this::cutSelection);
+                menu.add("仅选此格",()->{choose(cell);refresh();});
+                menu.add("定位所选",()->center(selection));
+            }else{
+                menu.add("编辑单元格","",copyable(),this::edit);
+                menu.add(cell.ref.isEmpty()?"查看全文":"打开原页",this::readChosen);
+                menu.add("从此格连线",()->{linking=true;refresh();});
+                menu.add("复制单元格","Ctrl+C",copyable(),this::copySelection);
+                menu.add("剪切单元格","Ctrl+X",copyable(),this::cutSelection);
+            }
+            menu.add("粘贴到这里","Ctrl+V",edits.canPaste(),()->pasteAt(x,y));
+            if(selection.stream().anyMatch(c->c.todo&&!c.done))
+                menu.add(group?"勾选全部待办":"勾选待办",()->checkSelection(true));
+            if(selection.stream().anyMatch(c->c.todo&&c.done))
+                menu.add(group?"取消全部勾选":"取消勾选",()->checkSelection(false));
+            if(group)menu.add("取消选择",()->{choose(null);refresh();});
+            menu.add(group?"遗忘所选":"遗忘此格…","Delete",copyable(),this::askForgetSelection);
+        }else if(edge!=null){
+            menu=new CanvasMenu(description(edge));
+            menu.add("编辑连线",()->selectEdge(edge));
+            menu.add("选中两端",()->{select(List.of(page.cells.get(edge.from()),page.cells.get(edge.to())));refresh();});
+            menu.add("管理连线",()->go(View.LINKS));
+            menu.add("删除连线",()->removeEdge(edge));
+        }else{
+            menu=new CanvasMenu("画布操作");
+            menu.add("在此新建单元格",()->{choose(null);edit();insertX=x;insertY=y;});
+            menu.add("粘贴到这里","Ctrl+V",edits.canPaste(),()->pasteAt(x,y));
+            menu.add("全选","Ctrl+A",!page.cells.isEmpty(),this::all);
+            menu.add("定位全图",this::centerBoard);
+            menu.add("整理布局","",!page.cells.isEmpty(),this::arrange);
+            menu.add("撤销","Ctrl+Z",edits.canStep(false),()->step(false));
+            menu.add("重做","Ctrl+Y",edits.canStep(true),()->step(true));
+            if(selection.size()>1){
+                menu.add("剪切所选","Ctrl+X",copyable(),this::cutSelection);
+                menu.add("遗忘所选","Delete",copyable(),this::askForgetSelection);
+            }
+        }
+        if(edits.cutting())menu.add("取消剪切",()->{edits.cancelCut();tip="已取消剪切";});
+        menu.place((int)mx,(int)my,width,height);
+    }
+    private void invokeMenu(){
+        Runnable action=menu.action();menu=null;
+        if(action==null||revoked())return;
+        try{action.run();}catch(IllegalArgumentException e){tip=e.getMessage();}
+    }
+    @Override public void mouseMoved(double x,double y){
+        if(menu!=null)menu.hover(x,y);
+        else super.mouseMoved(x,y);
+    }
     @Override public boolean keyPressed(int key,int scan,int mods){
-        if((key==257 || key==335) && (view==View.ICONS || view==View.RECALL)){
+        if(menu!=null){
+            switch(key){
+                case GLFW.GLFW_KEY_ESCAPE -> {menu=null;return true;}
+                case GLFW.GLFW_KEY_DOWN,GLFW.GLFW_KEY_UP -> {menu.navigate(key==GLFW.GLFW_KEY_DOWN?1:-1);return true;}
+                case GLFW.GLFW_KEY_ENTER,GLFW.GLFW_KEY_KP_ENTER -> {invokeMenu();return true;}
+            }
+            if(key!=GLFW.GLFW_KEY_DELETE&&!hasControlDown()&&(mods&GLFW.GLFW_MOD_CONTROL)==0)return true;
+            menu=null;
+        }
+        if(rightDown){
+            if(key==GLFW.GLFW_KEY_ESCAPE)resetPointer();
+            return true;
+        }
+        boolean ctrl=hasControlDown()||(mods&GLFW.GLFW_MOD_CONTROL)!=0;
+        if(view==View.MAP && !hasAltDown() && (ctrl||key==GLFW.GLFW_KEY_DELETE)){
+            if(dragging!=null||panning)return true;
+            if(revoked())return true;
+            try{
+                if(key==GLFW.GLFW_KEY_DELETE){
+                    if(!ctrl)askForgetSelection();
+                    return true;
+                }
+                switch(key){
+                    case GLFW.GLFW_KEY_A -> {all();return true;}
+                    case GLFW.GLFW_KEY_C -> {copySelection();return true;}
+                    case GLFW.GLFW_KEY_X -> {cutSelection();return true;}
+                    case GLFW.GLFW_KEY_V -> {pasteAt(centerX(),centerY());return true;}
+                    case GLFW.GLFW_KEY_Z, GLFW.GLFW_KEY_Y -> {
+                        step(key==GLFW.GLFW_KEY_Y || (mods&GLFW.GLFW_MOD_SHIFT)!=0);return true;
+                    }
+                }
+            }catch(IllegalArgumentException ex){tip=ex.getMessage();return true;}
+        }
+        if((key==257 || key==335) && (view==View.ICONS || view==View.RECALL ||
+                view==View.INDEX && section==Section.FALLACIES && input!=null && input.isFocused())){
             offset=0;refresh();return true;
         }
         return super.keyPressed(key,scan,mods);
@@ -538,65 +827,97 @@ final class ThoughtScreen extends FolioScreen {
             g.enableScissor(left,TOP,right,bottom()-5);
             g.pose().pushPose();g.pose().translate(left+panX,TOP+panY,0);
             g.pose().scale((float)zoom,(float)zoom,1);
-            hoveredRelation=null;hoveredCell=null;
+            hoveredCell=null;
             graphMouseX=(int)((mx-left-panX)/zoom);
             graphMouseY=(int)((my-TOP-panY)/zoom);
+            hoveredRelation=linking||panning||rightDown||menu!=null||dragging!=null||mx<left||mx>=right||my<TOP||my>=bottom()-5
+                    ?null:edgeAt((mx-left-panX)/zoom,(my-TOP-panY)/zoom);
             for(var e:page.edges)drawEdge(g,e);
             for(var c:page.cells.values())drawCard(g,c);
-            g.pose().popPose();g.disableScissor();
+            g.pose().popPose();
+            if(boxing){
+                int x=(int)Math.min(startX,endX),y=(int)Math.min(startY,endY);
+                int w=(int)Math.abs(endX-startX)+1,h=(int)Math.abs(endY-startY)+1;
+                fill(g,x,y,w,h,0x385380bc);
+                g.renderOutline(x,y,w,h,0xff244a87);
+            }
+            g.disableScissor();
             if(page.kind==Kind.TIMER && page.dueAt!=0){
                 long remain=Math.max(0,(page.dueAt-System.currentTimeMillis()+999)/1000);
                 String clock=remain==0?"到时间":(remain/60)+":"+(remain%60<10?"0":"")+(remain%60);
                 centered(g,fit(clock,54),right-27,top+5,remain==0?RED:theme.ink);
             }
             if(status.isBlank())status=linking?"选择目标，也可编辑已有连线":
+                boxing?"框选 "+preview.size()+" 格 · 松开右键确认":
+                edits.cutting()?cutHint():
+                selection.size()>1?"已选 "+selection.size()+" 格 · 左键拖动 · 右键操作":
                 page.kind==Kind.TIMER && page.dueAt!=0?"提醒  "+time(page.dueAt):
-                page.cells.isEmpty()?"点「＋单元格」开始记录":
-                (page.count().isEmpty()?"":page.count()+"   ")+"拖动平移 · 滚轮缩放 · 点方框勾选";
+                page.fallacy!=null?"「设置」修改属性和状态 · 「续记」补充线索或解释":
+                page.cells.isEmpty()?"点「＋单元格」或右键新建":
+                (page.count().isEmpty()?"":page.count()+"   ")+"右键拖动框选 · 单击右键打开菜单 · Ctrl+C/V 复制粘贴";
         }
-        super.render(g,mx,my,dt);
+        super.render(g,menu==null?mx:-1,menu==null?my:-1,dt);
         canvas=g;for(var render:ink)render.run();canvas=null;
         if(!error.isBlank())status=error;
-        int free=panel-(view==View.MAP?(chosen!=null?127:68):100);
+        int free=panel-(view==View.MAP?(!selection.isEmpty()?127:68):100);
         if(view==View.INDEX){
-            int start=left+Math.min(116,panel/3)+10;
+            if(status.isBlank()&&edits.cutting())status="待剪切 "+edits.cutCount()+" 格 · 打开目标页后按 Ctrl+V";
+            boolean cases=section==Section.FALLACIES;
+            int start=cases?left:left+Math.min(116,panel/3)+10;
+            if(cases&&status.isEmpty())hint(g,"检索名称、属性、时期和线索",panel-100,FADED,mx,my);
             if(!status.isEmpty()){
-                int space=right-start-(rows.size()>(bottom()-top-20)/22?97:0);
+                int space=right-start-(rows.size()>(bottom()-top-(cases?50:20))/22?97:0);
                 g.drawString(font,fit(status,space),start,bottom()+5,RED,false);
                 if(font.width(status)>space)g.renderTooltip(font,font.split(Component.literal(status),220),mx,my);
             }
-        }else hint(g,status,free,tip.isBlank()&&error.isBlank()?FADED:RED,mx,my);
-        if(view==View.MAP && my>=TOP && my<bottom()-5 && mx>=left && mx<right && !panning && dragging==null){
+        }else {
+            int inset=view==View.MAP&&!page.edges.isEmpty()?60:0;
+            hint(g,status,left+inset,free-inset,tip.isBlank()&&error.isBlank()?FADED:RED,menu==null?mx:-1,my);
+        }
+        if(menu!=null)menu.render(g,font,theme);
+        else if(view==View.MAP && my>=TOP && my<bottom()-5 && mx>=left && mx<right && !rightDown && !panning && dragging==null){
             if(hoveredCell!=null)g.renderTooltip(font,font.split(Component.literal(hoveredCell),Math.min(panel-12,224)),mx,my);
-            else if(hoveredRelation!=null)g.renderTooltip(font,Component.literal(hoveredRelation),mx,my);
+            else if(hoveredRelation!=null)g.renderTooltip(font,font.split(Component.literal(description(hoveredRelation)
+                    +"\n点击编辑或删除连线"),Math.min(panel-12,224)),mx,my);
         }
     }
+    private EdgePath path(Edge e){
+        return EdgePath.between(page.cells.get(e.from()),page.cells.get(e.to()),W,H);
+    }
+    private Edge edgeAt(double x,double y){
+        // Match the topmost stroke, but never pick through a card that covers a line.
+        for(Cell c:page.cells.values())if(x>=c.x && x<c.x+W && y>=c.y && y<c.y+H)return null;
+        for(Edge e:page.edges.reversed()){
+            EdgePath p=path(e);
+            int pad=e.label().isEmpty()?0:font.width(font.plainSubstrByWidth(e.label(),p.captionWidth()))/2+2;
+            if(p.hit(x,y,zoom,pad))return e;
+        }
+        return null;
+    }
     private void drawEdge(GuiGraphics g,Edge e){
-        Cell a=page.cells.get(e.from()),b=page.cells.get(e.to());
-        int dir=b.x>=a.x?1:-1;
-        int x=a.x+(dir==1?W:0),y=a.y+H/2,tx=b.x+(dir==1?0:W),ty=b.y+H/2;
-        int mid=Math.abs(b.x-a.x)<W?a.x+W+9:(x+tx)/2;
-        if(Math.abs(b.x-a.x)<W){tx=b.x+W;x=a.x+W;dir=-1;}
-        int color=chosen==a||chosen==b?RED:theme.ink;
+        EdgePath p=path(e);
+        int x=p.x(),y=p.y(),tx=p.tx(),ty=p.ty(),mid=p.mid(),dir=p.dir();
+        var picked=boxing?preview:selection;
+        boolean from=picked.contains(page.cells.get(e.from())),to=picked.contains(page.cells.get(e.to()));
+        int color=hoveredRelation==e || (picked.size()==1?from||to:from&&to)?RED:theme.ink;
         g.hLine(x,mid,y,color);g.vLine(mid,Math.min(y,ty)-1,Math.max(y,ty)+1,color);g.hLine(mid,tx,ty,color);
         for(int i=1;i<=4;i++)g.fill(tx-i*dir,ty-i,tx-i*dir+1,ty+i+1,color);
         if(!e.label().isEmpty()) {
-            int at=(y+ty)/2;
+            int at=p.captionY()+7;
             // Keep branch captions inside the gap even when two adjacent cards are close together.
-            int space=Math.clamp(Math.abs(tx-x)-4,20,112);
-            String s=font.plainSubstrByWidth(e.label(),space);
+            String s=font.plainSubstrByWidth(e.label(),p.captionWidth());
             int pad=font.width(s)/2+2;
             g.fill(mid-pad,at-13,mid+pad,at-1,theme.paper);
             centered(g,s,mid,at-11,color);
-            if(Math.abs(graphMouseX-mid)<=pad && Math.abs(graphMouseY-at+7)<=7)hoveredRelation=e.label();
         }
     }
     private void drawCard(GuiGraphics g,Cell c){
         int x=c.x,y=c.y;
         if(x*zoom+panX>panel || (x+W)*zoom+panX<0 || y*zoom+panY>bottom()-TOP || (y+H)*zoom+panY<0)return;
-        boolean picked=c==chosen;
+        boolean picked=(boxing?preview:selection).contains(c);
         int color=picked?RED:c.done?NOTE.cloth:theme.cloth;
         clipped(g,x+2,y+3,W,H,0x55412d1d);
+        if(picked)clipped(g,x-2,y-2,W+4,H+4,RED);
         clipped(g,x,y,W,H,picked?RED:0xff93653c);
         fill(g,x+1,y+1,W-2,H-2,c.done?0xffe4eabb:0xfffff2d1);
         fill(g,x+2,y+1,W-4,1,0xfffffff0);
@@ -630,39 +951,95 @@ final class ThoughtScreen extends FolioScreen {
         }
         if(src!=null)g.drawString(font,font.plainSubstrByWidth("↗ "+src.count()+"  "+src.title,W-12),x+7,y+43,theme.ink,false);
     }
+    private Cell cellAt(double x,double y){
+        for(var c:new ArrayList<>(page.cells.values()).reversed())
+            if(x>=c.x && y>=c.y && x<c.x+W && y<c.y+H)return c;
+        return null;
+    }
+    private void updateBox(double x,double y){
+        // Measure the gesture in screen pixels, independent of the board zoom.
+        if(!boxing && Math.hypot(x-startX,y-startY)<4)return;
+        boxing=true;
+        endX=Math.clamp(x,left,right);endY=Math.clamp(y,TOP,bottom()-5);
+        var hits=CanvasLayout.inside(page.cells.values(),(startX-left-panX)/zoom,(startY-TOP-panY)/zoom,
+                (endX-left-panX)/zoom,(endY-TOP-panY)/zoom);
+        preview=new HashSet<>(hits);
+        if(additive)preview.addAll(selection);
+    }
     @Override public boolean mouseClicked(double mx,double my,int button){
-        if(view!=View.MAP||mx<left||mx>=right||my<TOP||my>=bottom()-5||button!=0)return super.mouseClicked(mx,my,button);
+        if(menu!=null){
+            if(button==0){menu.hover(mx,my);invokeMenu();return true;}
+            menu=null;
+            if(button!=1)return true;
+        }
+        if(rightDown)return true;
+        if(view!=View.MAP||mx<left||mx>=right||my<TOP||my>=bottom()-5||button>1)return super.mouseClicked(mx,my,button);
+        if(revoked())return true;
+        tip="";
+        if(button==1){
+            resetPointer();rightDown=true;startX=mx;startY=my;
+            additive=hasShiftDown()||hasControlDown();
+            return true;
+        }
         double x=(mx-left-panX)/zoom,y=(my-TOP-panY)/zoom;
-        for(var c:new ArrayList<>(page.cells.values()).reversed()){
-            if(x<c.x||y<c.y||x>=c.x+W||y>=c.y+H)continue;
+        var c=cellAt(x,y);
+        if(c!=null){
             if(linking){
                 if(c==chosen){tip="请选择另一个单元格";return true;}
                 target=c;draft=connection().map(Edge::label).orElse("");go(View.LINK);return true;
             }
-            chosen=c;
-            if(c.todo && x-c.x>=115 && y-c.y<=23){c.done=!c.done;changed();}
-            else{dragging=c;grabX=x-c.x;grabY=y-c.y;}
+            if(hasControlDown()||hasShiftDown()){
+                var next=new HashSet<>(selection);
+                if(!next.add(c))next.remove(c);
+                select(next);refresh();return true;
+            }
+            if(!selection.contains(c))choose(c);
+            if(c.todo && x-c.x>=115 && y-c.y<=23)modify(()->c.done=!c.done);
+            else{dragging=c;moved=false;grabX=x-c.x;grabY=y-c.y;}
             refresh();return true;
         }
+        Edge edge=linking?null:edgeAt(x,y);
+        if(edge!=null){selectEdge(edge);return true;}
         panning=true;
-        if(!linking){chosen=null;refresh();}
+        if(!linking){choose(null);refresh();}
         return true;
     }
     @Override public boolean mouseDragged(double x,double y,int button,double dx,double dy){
+        if(menu!=null)return true;
+        if(rightDown){
+            if(button==1)updateBox(x,y);
+            return true;
+        }
         if(view==View.MAP && button==0){
             if(panning){panX+=dx;panY+=dy;return true;}
             if(dragging!=null){
-                dragging.move((int)Math.round((x-left-panX)/zoom-grabX),(int)Math.round((y-TOP-panY)/zoom-grabY));
+                Bounds b=Bounds.of(selection);
+                int moveX=b.dx(Math.round((x-left-panX)/zoom-grabX)-dragging.x);
+                int moveY=b.dy(Math.round((y-TOP-panY)/zoom-grabY)-dragging.y);
+                if(moveX==0 && moveY==0)return true;
+                // Only the first actual movement opens an undo entry for the entire drag.
+                if(!moved){edits.edit(selection,()->CanvasLayout.translate(selection,moveX,moveY));moved=true;}
+                else CanvasLayout.translate(selection,moveX,moveY);
                 changed();return true;
             }
         }
         return super.mouseDragged(x,y,button,dx,dy);
     }
     @Override public boolean mouseReleased(double x,double y,int button){
+        if(rightDown && button==1){
+            if(revoked()){resetPointer();return true;}
+            updateBox(x,y);rightDown=false;
+            if(boxing){
+                select(preview);resetPointer();linking=false;refresh();
+            }else openMenu(startX,startY);
+            return true;
+        }
+        if(button==0 && dragging!=null && !moved && selection.size()>1){choose(dragging);refresh();}
         dragging=null;panning=false;
         return super.mouseReleased(x,y,button);
     }
     @Override public boolean mouseScrolled(double x,double y,double sx,double sy){
+        if(menu!=null||rightDown||dragging!=null)return true;
         if(view!=View.MAP)return super.mouseScrolled(x,y,sx,sy);
         double old=zoom;
         zoom=Math.clamp(old*Math.pow(1.15,sy),.32,2.0);

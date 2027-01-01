@@ -5,6 +5,7 @@ import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -42,6 +43,8 @@ public final class Notebook {
     public int version = 1;
     public final Map<String,Page> pages = new LinkedHashMap<>();
     public final List<String> journal = new ArrayList<>();
+    // Optional v1 metadata. Keep only opaque ids when the owner forgets a card or moves it elsewhere.
+    final Set<String> observationIds = new LinkedHashSet<>();
     public boolean recording;
 
     private long fallacyCount() {
@@ -321,6 +324,8 @@ public final class Notebook {
     }
     public void validate() {
         require(version == 1 && pages.size() <= MAX_PAGES + MAX_FALLACIES && journal.size() <= 512, "思绪数据版本或容量异常");
+        require(observationIds!=null && observationIds.size()<=ObservationNotes.LIMIT
+                && observationIds.stream().allMatch(ObservationNotes::validId), "生物观察索引异常");
         long inquiries = fallacyCount();
         require(inquiries <= MAX_FALLACIES && pages.size() - inquiries <= MAX_PAGES, "手记分区容量异常");
         for (String line:journal) require(line!=null && line.length()<=512,"回忆记录异常");

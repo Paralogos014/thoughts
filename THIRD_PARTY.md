@@ -1,8 +1,16 @@
-# 第三方组件与资源
+# 思绪 · 许可与组件说明
 
-- Gradle 9.2.1 Wrapper 来自 Gradle 项目，沿用 [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)。仓库保留启动脚本和 Wrapper JAR 的原始声明。
-- Minecraft、NeoForge、Mixin、开发映射和测试依赖由相应权利人提供，按各自许可使用。发行 JAR 不内嵌这些依赖。
-- `src/wenjianApi/java/wenjian/api/ReadingTitles.java` 与极夜科工的[文件](https://github.com/Paralogos014/wenjian)共用同一份 MIT 许可。此接口仅参与编译和测试。安装兼容的「文件」模组时，由它在运行时提供该接口。
-- 思绪的 26 张原创界面贴图由本项目的 `art/draw.mjs` 绘制。贴图、绘图脚本、原创代码和说明随本项目按 MIT 许可提供。
+极夜科工（Polar-Night Industry）制作与维护。联系邮箱 pn_industry@163.com。
+本模组为非官方 Minecraft 作品，未经 Mojang 或 Microsoft 批准，与两者无关联。
 
-项目的 MIT 许可和署名见仓库根目录的 `LICENSE`，发行 JAR 中对应 `META-INF/LICENSE`。
+## 项目许可
+
+Copyright (c) 2026 极夜科工（Polar-Night Industry）
+
+思绪的原创代码、说明和由本项目 `art/draw.mjs` 绘制的 26 张界面贴图按 [MIT](LICENSE) 许可提供。以上版权通知沿用 0.9.0。两个游戏版本的运行包均附有 `META-INF/LICENSE` 和 `META-INF/THIRD_PARTY.md`。
+
+## 接口与依赖
+
+- `src/wenjianApi/java/wenjian/api/ReadingTitles.java` 是极夜科工的[文件](https://github.com/Paralogos014/wenjian)提供的 MIT 接口，仅用于编译与测试。运行时由选装的文件模组提供实现。
+- Minecraft、NeoForge、Mixin、开发映射和测试依赖由各自权利人提供，沿用各自的许可。思绪的运行包不内嵌这些组件。
+- 源码仓库中的 Gradle 9.2.1 Wrapper 来自 [Gradle](https://github.com/gradle/gradle/tree/v9.2.1)，保留上游脚本声明，许可原文见 [Apache License 2.0](LICENSES/Apache-2.0.txt)。构建工具不随运行包分发。

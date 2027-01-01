@@ -51,6 +51,36 @@ public final class Thoughts {
         return true;
     }
 
+    /** A separate, optional server-to-owner channel. It never carries a notebook or a client response. */
+    public record Observation(String id, String title, String body) implements CustomPacketPayload {
+        public static final Type<Observation> TYPE = new Type<>(ResourceLocation.parse("thoughts:creature_observation"));
+        public static final StreamCodec<RegistryFriendlyByteBuf,Observation> CODEC = StreamCodec.of(
+                (b,m) -> { b.writeUtf(m.id,48); b.writeUtf(m.title,40); b.writeUtf(m.body,140); },
+                b -> new Observation(b.readUtf(48),b.readUtf(40),b.readUtf(140)));
+
+        public Observation {
+            if (!valid(id,title,body)) throw new IllegalArgumentException("Invalid observation");
+        }
+        private static boolean valid(String id, String title, String body) {
+            return ObservationNotes.validId(id) && plain(title,40,false) && plain(body,140,true);
+        }
+        private static boolean plain(String text, int limit, boolean multiline) {
+            return text!=null && text.length()<=limit && !text.isBlank() && text.codePoints().noneMatch(c ->
+                    c=='§' || Character.getType(c)==Character.SURROGATE
+                    || Character.isISOControl(c) && !(multiline && (c=='\r' || c=='\n')));
+        }
+        @Override public Type<Observation> type() { return TYPE; }
+        @Override public String toString() { return "Thoughts.Observation[private]"; }
+    }
+
+    /** True means dispatched on a negotiated channel. The server cannot inspect local acceptance. */
+    public static boolean observe(ServerPlayer player, String id, String title, String body) {
+        if (player==null || player.connection==null || !Observation.valid(id,title,body)
+                || !NetworkRegistry.hasChannel(player.connection,Observation.TYPE.id())) return false;
+        PacketDistributor.sendToPlayer(player,new Observation(id,title,body));
+        return true;
+    }
+
     /** Optional, bounded snapshot. Empty withdraws the entire current publication on this connection. */
     public record Publication(Briefing value) implements CustomPacketPayload {
         static final Type<Publication> TYPE = new Type<>(ResourceLocation.parse("thoughts:briefing"));
@@ -107,6 +137,11 @@ public final class Thoughts {
         return true;
     }
     private static void network(RegisterPayloadHandlersEvent e) {
+        e.registrar("1").optional().playToClient(Observation.TYPE, Observation.CODEC, (m,ctx) ->
+            ctx.enqueueWork(() -> {
+                if (net.minecraft.client.Minecraft.getInstance().getConnection()==ctx.listener())
+                    com.mcspacesim.thoughts.client.ThoughtClient.receive(m);
+            }));
         e.registrar("1").optional().playToClient(Publication.TYPE, Publication.CODEC, (m,ctx) ->
             ctx.enqueueWork(() -> {
                 if (net.minecraft.client.Minecraft.getInstance().getConnection()==ctx.listener())

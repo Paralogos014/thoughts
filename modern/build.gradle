@@ -1,0 +1,84 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.148'
+}
+
+group = 'com.mcspacesim'
+version = '0.9.1'
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
+neoForge {
+    version = project.neo_version
+    mods {
+        thoughts { sourceSet(sourceSets.main) }
+    }
+}
+
+def moduleVersion = project.version.toString()
+tasks.named('processResources') {
+    filteringCharset = 'UTF-8'
+    inputs.property 'moduleVersion', moduleVersion
+    filesMatching('META-INF/neoforge.mods.toml') { expand moduleVersion: moduleVersion }
+}
+
+repositories { mavenCentral() }
+// Only the title callback is needed at compile time. The optional mod provides
+// it at runtime. Keep it out of the main output to avoid a split package.
+def syncLogic = tasks.register('syncLogic', Sync) {
+    from('../src/main/java') {
+        include 'com/mcspacesim/thoughts/*.java', 'com/mcspacesim/thoughts/client/EdgePath.java'
+        exclude '**/Thoughts.java'
+    }
+    into layout.buildDirectory.dir('generated/notebook')
+}
+sourceSets {
+    wenjianApi {
+        java.srcDir '../src/wenjianApi/java'
+        compileClasspath += configurations.compileClasspath
+    }
+    main {
+        java.srcDir syncLogic
+        compileClasspath += sourceSets.wenjianApi.output
+    }
+    test {
+        java.srcDir '../src/test/java'
+        runtimeClasspath += sourceSets.wenjianApi.output
+    }
+}
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
+sourceSets.test.runtimeClasspath += sourceSets.main.runtimeClasspath
+tasks.named('test') {
+    useJUnitPlatform()
+    // PlanTemplateTest reads ../docs/examples from its working directory.
+    inputs.file('../docs/examples/thoughts-templates.sample.json')
+    workingDir = project.projectDir
+}
+
+tasks.named('processResources') {
+    from('../src/main/resources') { include 'assets/thoughts/textures/**' }
+}
+
+// Ship the license and third-party notice with the mod.
+tasks.withType(Jar).configureEach {
+    archiveClassifier = 'mc26.1.2'
+    includeEmptyDirs = false
+    from(rootProject.file('../LICENSE')) { into 'META-INF' }
+    from(rootProject.file('../THIRD_PARTY.md')) { into 'META-INF' }
+}
+
+tasks.register('checkOptionalApi') {
+    dependsOn 'jar'
+    def packageFile = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    inputs.file(packageFile)
+    doLast {
+        if (!zipTree(packageFile.get()).matching { include 'wenjian/**' }.isEmpty()) {
+            throw new GradleException('The optional Wenjian API must not ship in Thoughts')
+        }
+    }
+}
+tasks.named('check') { dependsOn 'checkOptionalApi' }

@@ -5,6 +5,7 @@ import com.mcspacesim.thoughts.CanvasEdits;
 import com.mcspacesim.thoughts.CanvasLayout;
 import com.mcspacesim.thoughts.CanvasLayout.Bounds;
 import com.mcspacesim.thoughts.Notebook;
+import com.mcspacesim.thoughts.ObservationNotes;
 import com.mcspacesim.thoughts.FileMemories;
 import com.mcspacesim.thoughts.Notebook.*;
 import com.mcspacesim.thoughts.Thoughts;
@@ -77,6 +78,19 @@ final class ThoughtScreen extends FolioScreen {
         this.parent=parent;
         section=decisions?Section.DECISIONS:Section.NOTES;
         book=ThoughtClient.book;
+    }
+    static ThoughtScreen observations(Screen parent) {
+        ThoughtClient.collectObservations(false);
+        var screen = new ThoughtScreen(parent, false);
+        for (var p : screen.book.pages.values()) {
+            if (ObservationNotes.isPage(p)) screen.page = p;
+        }
+        if (screen.page != null) {
+            screen.edits.open(screen.page);
+            screen.view = View.MAP;
+            screen.centerOnOpen = true;
+        }
+        return screen;
     }
     /** Reuse the canvas and its input handling, never copy private pages to the ordinary notebook. */
     static ThoughtScreen plan(BriefingScreen parent,BriefingDesk desk,Page page){
@@ -442,7 +456,8 @@ final class ThoughtScreen extends FolioScreen {
             });
         }
         for(Page p:book.pages.values())if(p.fallacy==null && decisions==(p.kind==Kind.DECISION)){
-            String extra=FileMemories.isFile(p)?"文件 / 已读":p.origin.startsWith("book:")?"书本 / "+p.cells.size()+" 格":
+            String extra=ObservationNotes.isPage(p)?"观察 / "+p.cells.size()+" 格":
+                    FileMemories.isFile(p)?"文件 / 已读":p.origin.startsWith("book:")?"书本 / "+p.cells.size()+" 格":
                     p.dueAt==0?p.count():time(p.dueAt);
             forgetRows.put(rows.size(),p);
             row(of(p.kind),p.title,extra.isEmpty()?p.cells.size()+" 格":extra,

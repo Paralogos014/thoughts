@@ -21,6 +21,20 @@ final class VanillaBooks {
 
     static void attach(ScreenEvent.Init.Post event) {
         Screen screen = event.getScreen();
+        if (screen instanceof BookViewScreen && screen.getClass().getName().equals("wenjian.client.FieldPages$Reader")) {
+            Notebook owner = ThoughtClient.book;
+            if (owner == null) return;
+            int x = screen.width / 2 + 98;
+            var open = new Folio.Key(Folio.NOTE, "打开思绪", x, 16, Math.min(68, screen.width - x - 2),
+                    19, Folio.Style.ACTION, false, b -> {
+                var client = Minecraft.getInstance();
+                if (client.screen == screen && ThoughtClient.book == owner)
+                    client.setScreen(ThoughtScreen.observations(screen));
+            });
+            open.setTooltip(Tooltip.create(Component.literal("打开生物观察画布，可连线、写下猜想或添加待办。")));
+            event.addListener(open);
+            return;
+        }
         if (screen.getClass() != BookEditScreen.class && screen.getClass() != BookViewScreen.class
                 && screen.getClass() != LecternScreen.class) return;
         Notebook owner = ThoughtClient.book;

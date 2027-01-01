@@ -25,6 +25,7 @@ public final class ThoughtClient {
     private static final KeyMapping DISMISS = new KeyMapping("key.thoughts.dismiss",GLFW.GLFW_KEY_Y,"key.categories.thoughts");
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static NotebookStore store;
+    private static ObservationNotes observations;
     private static MemoryText glossary=new MemoryText();
     static Notebook book;
     static String error="";
@@ -72,7 +73,7 @@ public final class ThoughtClient {
         store = new NotebookStore(mc.gameDirectory.toPath(),profile,space);
         try { glossary=MemoryText.load(FMLPaths.CONFIGDIR.get().resolve("thoughts-glossary.json")); }
         catch(IOException | RuntimeException invalid){ glossary=new MemoryText();tell("思绪本地词表格式有误，已用内置词表"); }
-        try { book=store.load(); }
+        try { book=store.load(); observations=new ObservationNotes(book); }
         catch(IOException | RuntimeException ex){
             // Keep a temporary index for reading letters and the independently stored desk.
             // Never write this empty replacement over the damaged or newer notebook.
@@ -82,6 +83,8 @@ public final class ThoughtClient {
     }
     @SubscribeEvent public static void logout(ClientPlayerNetworkEvent.LoggingOut event){close();}
     private static void close() {
+        collectObservations(false);
+        observations=null;
         flush();
         store=null; book=null; alarm=null; dirty=false; ticks=0; dimension=""; error="";
         profile=null; namespace=null; inbox.clear();
@@ -173,6 +176,17 @@ public final class ThoughtClient {
             tell("收到聆听任务，请在背包中打开思绪");
         } catch(IllegalArgumentException full) { tell("思绪已满，请先整理任务再请求补发"); }
     }
+    public static void receive(Thoughts.Observation note) {
+        if (observations!=null) observations.receive(note);
+    }
+    static void collectObservations(boolean notify) {
+        if (observations==null || !observations.pending()) return;
+        var batch=observations.collect();
+        if (batch.added()>0) changed();
+        if (!notify) return;
+        if (batch.full()) tell("手记或观察索引已满，部分观察未收录");
+        else if (batch.added()>0) tell("生物观察新增 "+batch.added()+" 格，在思绪中选中卡片可查看全文");
+    }
     private static void tell(String text){
         var player=Minecraft.getInstance().player;
         if(player!=null) player.displayClientMessage(Component.literal(text),true);
@@ -242,6 +256,8 @@ public final class ThoughtClient {
     @SubscribeEvent public static void tick(ClientTickEvent.Post e) {
         var mc=Minecraft.getInstance();
         if(book==null || mc.player==null)return;
+        // A calculator may temporarily cover an active canvas and its undo history.
+        if (!(mc.screen instanceof FolioScreen)) collectObservations(true);
         while(DISMISS.consumeClick()) if(alarm!=null) silence();
         if(++ticks%10!=0)return;
         String level=mc.player.level().dimension().location().toString();

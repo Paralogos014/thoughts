@@ -5,7 +5,11 @@ license="MIT"
 modId="thoughts"
 version="${moduleVersion}"
 displayName="思绪 · Thoughts"
-description='''Private mind maps, reminders, recollections, received messages, decision trees and a crafting calculator.'''
+authors="极夜科工（Polar-Night Industry）"
+displayURL="https://github.com/Paralogos014/thoughts"
+description='''手记、谬误与生物观察、决策树、定时提醒和计算器。
+联系极夜科工：pn_industry@163.com
+本模组为非官方 Minecraft 作品，未经 Mojang 或 Microsoft 批准，与两者无关联。'''
 [[mixins]]
 config="thoughts.mixins.json"
 
